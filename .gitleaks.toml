@@ -1,0 +1,10 @@
+# The default rules, minus exact values that only look like keys.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Names of sample records and made-up test values"
+regexes = [
+  '''^severe_phq9_flag$''',
+  '''^phq9_clinician_entered$''',
+]
