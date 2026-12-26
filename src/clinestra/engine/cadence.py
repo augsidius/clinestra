@@ -54,7 +54,7 @@ def schedule_status(anchor: datetime, every_days: int, completions: List[datetim
             state = "missed"
         rows.append({"due": due.isoformat(), "state": state, "completed_at": hit.isoformat() if hit else None})
     last = rows[-1]["due"] if rows else None
-    nxt = _aware(anchor) if not rows else datetime.fromisoformat(last) + timedelta(days=every_days)
+    nxt = _aware(anchor) if not rows else datetime.fromisoformat(str(last).replace("Z", "+00:00")) + timedelta(days=every_days)
     if until and nxt > _aware(until):
         nxt = None
     counts = {k: sum(1 for r in rows if r["state"] == k) for k in ("done", "due", "overdue", "missed")}

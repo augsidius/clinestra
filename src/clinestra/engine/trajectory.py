@@ -42,7 +42,7 @@ def compute_trajectory(points: List[dict], comparator: Optional[str] = None, tar
     """
     pts = []
     for p in points:
-        at = p["at"] if isinstance(p["at"], datetime) else datetime.fromisoformat(str(p["at"]))
+        at = p["at"] if isinstance(p["at"], datetime) else datetime.fromisoformat(str(p["at"]).replace("Z", "+00:00"))
         if p.get("value") is None:
             continue
         pts.append((at, float(p["value"]), p.get("source_id")))

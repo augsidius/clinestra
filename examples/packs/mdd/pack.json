@@ -2,7 +2,7 @@
   "pack_id": "mdd",
   "name": "Major Depressive Disorder — reference pack",
   "version": "0.2.0",
-  "publisher": "Augsidius ( examples)",
+  "publisher": "Clinestra (examples)",
   "licence": "Example content for development. Not for clinical use without review.",
   "definitions": [
     "assessment_phq9.json",

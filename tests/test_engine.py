@@ -2,8 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from clinestra.engine import (UnsafeExpression, apply_fork_overlay, compute_trajectory, parse_case_mtes,
-                              run_kernel, safe_eval, schedule_status)
+from clinestra.engine import UnsafeExpression, compute_trajectory, run_kernel, safe_eval, schedule_status
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -41,22 +40,6 @@ def test_dose_band_with_renal_adjustment():
 def test_unknown_kernel():
     with pytest.raises(KeyError):
         run_kernel("nope", {})
-
-
-def test_fork_overlay_order_suppress_add_boost_pin():
-    rows = [{"node_id": "a", "association": 0.9}, {"node_id": "b", "association": 0.5}, {"node_id": "c", "association": 0.4}]
-    events = [{"event_type": "output_suppressed", "target_node_id": "a"},
-              {"event_type": "output_added", "target_node_id": "d", "score": 0.1},
-              {"event_type": "rerank", "target_node_id": "c", "boost": 2.0},
-              {"event_type": "rerank", "target_node_id": "d", "rank_after": 1}]
-    out = apply_fork_overlay(rows, events, "x", "association")
-    assert [r["node_id"] for r in out] == ["d", "c", "b"]
-
-
-def test_mtes_keeps_absences_and_colons():
-    t = parse_case_mtes("SYM|fever|fever|presence:absent~OBS|bp|bp|value:120:80")
-    assert t[0]["presence"] == "absent" and t[1]["properties_dict"]["value"] == "120:80"
-    assert parse_case_mtes("garbage") == []
 
 
 def test_schedule_status_done_overdue_missed():

@@ -115,7 +115,7 @@ GATE_OPERATIONS = {
 
 
 class Stage(BaseModel):
-    """How a journey state shows on the workflow board (the 2.0 encounter-workflow status)."""
+    """How a journey state shows on the workflow board."""
     label: Optional[str] = None
     category: Literal["todo", "in_progress", "done"] = "in_progress"
     color: Optional[str] = Field(None, description="Column accent, e.g. #0d9488")
@@ -132,7 +132,7 @@ class Requirement(BaseModel):
 
 
 class AdvanceRule(BaseModel):
-    """Move the journey automatically when a record of the encounter enters a state (2.0 action_based_status_map)."""
+    """Move the journey automatically when a record of the encounter enters a state."""
     when_kind: str
     when_state: str
     to: str

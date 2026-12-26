@@ -79,7 +79,7 @@ def _ckd_stage(egfr):
 # the 6 compute functions
 # ─────────────────────────────────────────────────────────────────────────────
 
-def weighted_point_sum(inputs, graph_data, compute_config):
+def weighted_point_sum(inputs, reference_rows, compute_config):
     """Σ(band points) clamped to max_score, mapped to an interpretation band.
 
     Also surfaces safety-item state (e.g. PHQ-9 item 9) so a safety-banner
@@ -90,7 +90,7 @@ def weighted_point_sum(inputs, graph_data, compute_config):
     capped = False
     if isinstance(max_score, (int, float)) and total > max_score:
         total, capped = max_score, True
-    band = _band_for_score(total, graph_data or [])
+    band = _band_for_score(total, reference_rows or [])
 
     # Safety items (config-declared): expose the first one's value + a flag.
     safety_items = compute_config.get("safety_items") or []
@@ -115,12 +115,12 @@ def weighted_point_sum(inputs, graph_data, compute_config):
     }
 
 
-def weight_banded_dose(inputs, graph_data, compute_config):
+def weight_banded_dose(inputs, reference_rows, compute_config):
     """Pick the dose row matching patient weight and renal function.
 
     Renal function is read as a numeric eGFR-like input (declared via
     `compute_config.renal_adjust_param`, default "egfr") and matched against
-    each graph row's own `min_egfr`/`max_egfr` band — the graph, not the
+    each reference row's own `min_egfr`/`max_egfr` band — the pack, not the
     caller, owns the renal-band boundaries and their `renal_band` label
     (e.g. "standard"/"renally_adjusted"/"contraindicated"). A row without
     egfr bounds matches any egfr (back-compat with weight-only dosing rules).
@@ -134,7 +134,7 @@ def weight_banded_dose(inputs, graph_data, compute_config):
     egfr = _as_float(inputs.get(renal_param))
 
     chosen = None
-    for row in graph_data or []:
+    for row in reference_rows or []:
         low = _as_float(row.get("min_weight"), float("-inf"))
         high = _as_float(row.get("max_weight"), float("inf"))
         if weight is not None and not (low <= weight <= high):
@@ -186,16 +186,16 @@ def weight_banded_dose(inputs, graph_data, compute_config):
         "renal_adjustment_applied": band != "standard",
         "elderly_adjustment_applied": elderly_applied,
         # Target serum level + sampling note flow from the dose-band row when
-        # the graph carries them (forward-compatible with the reference seed).
+        # the row carries them.
         "target_min": chosen.get("target_min"),
         "target_max": chosen.get("target_max"),
         "sampling_note": chosen.get("sampling_note"),
     }
 
 
-def eval_reference_equation(inputs, graph_data, compute_config):
-    """Evaluate a graph-held formula against bound input variables (AST-safe)."""
-    row = (graph_data[0] if graph_data else {}) or {}
+def eval_reference_equation(inputs, reference_rows, compute_config):
+    """Evaluate a formula held in the reference rows against bound input variables (AST-safe)."""
+    row = (reference_rows[0] if reference_rows else {}) or {}
     expression = row.get("expression") or compute_config.get("expression")
     if not expression:
         return {"predicted_value": None, "note": "No equation defined."}
@@ -244,9 +244,9 @@ def eval_reference_equation(inputs, graph_data, compute_config):
     return out
 
 
-def logistic_risk(inputs, graph_data, compute_config):
-    """1 / (1 + e^-(β0 + Σ βx)) from graph coefficients."""
-    coeffs = graph_data or []
+def logistic_risk(inputs, reference_rows, compute_config):
+    """1 / (1 + e^-(β0 + Σ βx)) from the coefficients in the reference rows."""
+    coeffs = reference_rows or []
     intercept = 0.0
     for row in coeffs:
         if row.get("intercept") is not None:
@@ -302,9 +302,9 @@ def logistic_risk(inputs, graph_data, compute_config):
     }
 
 
-def exposure_integral(inputs, graph_data, compute_config):
+def exposure_integral(inputs, reference_rows, compute_config):
     """Σ(intensity × duration × agent weight) with banded interpretation."""
-    weights = {row.get("agent"): row for row in (graph_data or [])}
+    weights = {row.get("agent"): row for row in (reference_rows or [])}
     default_weight = _as_float(compute_config.get("default_weight"), 1.0)
 
     rows = None
@@ -334,7 +334,7 @@ def exposure_integral(inputs, graph_data, compute_config):
             dominant_val, dominant = contribution, agent
 
     band_label = None
-    for row in graph_data or []:
+    for row in reference_rows or []:
         low = _as_float(row.get("threshold_low"), float("-inf"))
         high = _as_float(row.get("threshold_high"), float("inf"))
         if low <= index <= high and row.get("band_label"):
@@ -349,7 +349,7 @@ def exposure_integral(inputs, graph_data, compute_config):
     }
 
 
-def boolean_gate(inputs, graph_data, compute_config):
+def boolean_gate(inputs, reference_rows, compute_config):
     """Evaluate ordered decision gates; the highest-priority firing gate wins."""
     variables = {}
     for key, value in inputs.items():
@@ -359,7 +359,7 @@ def boolean_gate(inputs, graph_data, compute_config):
             variables[key] = value
 
     matched = []
-    for gate in graph_data or []:
+    for gate in reference_rows or []:
         expression = gate.get("expression")
         fired = False
         if expression:
@@ -371,7 +371,7 @@ def boolean_gate(inputs, graph_data, compute_config):
             matched.append(gate)
 
     if matched:
-        winner = matched[0]  # graph_data ordered by priority DESC
+        winner = matched[0]  # reference_rows ordered by priority DESC
         # Human-readable criterion text for display; slugs kept separately so
         # logic/analytics can still key on gate_id.
         gate_labels = [g.get("criterion") or g.get("gate_id") for g in matched]

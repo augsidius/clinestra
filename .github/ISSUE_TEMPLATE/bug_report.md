@@ -6,7 +6,7 @@ labels: bug
 
 **Never include patient data or credentials. Report security issues through SECURITY.md.**
 
-**Version** (`clinestra version`) and install (`clinestra` or `clinestra[full]`):
+**Version** (`clinestra version`):
 
 **Python and OS:**
 

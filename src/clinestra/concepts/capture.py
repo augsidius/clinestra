@@ -47,7 +47,7 @@ class NotePage(PatientInstance):
     title: str = "Case sheet"
     blocks: Dict[str, Any] = Field(default_factory=dict, description="Block key -> captured value")
     chart: Dict[str, Any] = Field(default_factory=dict, description="Chart config: observation query and component id")
-    page_clinical_data: List[Dict[str, Any]] = Field(default_factory=list, description="Canvas sections (Clinestra 2.0 EMR shape): "
+    page_clinical_data: List[Dict[str, Any]] = Field(default_factory=list, description="Canvas sections (EMR editor shape): "
                                                     "section_id, section_name, section_type, config, data, is_deleted. Values also land in blocks")
     template_metadata: Dict[str, Any] = Field(default_factory=dict, description="Canvas template metadata (name, key, description, type)")
     addenda: List[Addendum] = Field(default_factory=list)

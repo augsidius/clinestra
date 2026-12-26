@@ -76,12 +76,6 @@ jobs:
           python -m venv core
           core/bin/pip install pkg/clinestra-$VERSION-py3-none-any.whl
           core/bin/clinestra demo
-      - name: Check the full install
-        run: |
-          python -m venv full
-          full/bin/pip install "pkg/clinestra-$VERSION-py3-none-any.whl[full]"
-          full/bin/clinestra demo
-          full/bin/python -c "from clinestra import Harness; from clinestra.server import create_app, APIKeyAuth; create_app(Harness(), APIKeyAuth({}))"
 
   pypi:
     needs: verify

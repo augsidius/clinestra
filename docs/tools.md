@@ -1,8 +1,8 @@
-# AI harness
+# Agent tools
 
-`registry(h)` from `clinestra.server.agentic.tools` (needs `clinestra[full]`) returns a `ToolRegistry`. It has two layers of tools:
+`registry(h)` from `clinestra.tools` returns a `ToolRegistry`. It has two layers of tools:
 
-1. **Clinical API tools**, generated for every concept:
+1. **Concept tools**, generated for every concept:
    - `<kind>_list`, `_get`, `_create`, `_update`, `_transition`, `_propose`.
 2. **Harness tools**:
    - `fetch_clinical_data`, `summarize_patient`, `extract_observations`, `clinical_reasoning`, `pending_actions`
@@ -25,10 +25,6 @@ tools = registry(h).definitions(ctx, actor=agent)        # [{name, description, 
 result = registry(h).call(agent, "summarize_patient", {}, ctx)
 ```
 
-Over HTTP:
-- `GET /v1/tools?scope=patient&patient_id=...`
-- `POST /v1/tools/call` with `{name, args, scope, patient_id, encounter_id}`
-
 ## What an agent gets
 
 For an `actor_type="agent"` actor, the registry lists only these tools:
@@ -38,7 +34,7 @@ For an `actor_type="agent"` actor, the registry lists only these tools:
 - `_propose` for everything else;
 - all harness tools.
 
-Every call still runs through the harness rules, so the same checks apply whether the agent uses a tool or the API. Those checks include the patient's `ai` consent.
+Every call still runs through the harness rules, so the same checks apply however the agent makes the call. Those checks include the patient's `ai` consent.
 
 ## Plugging in a model
 
@@ -63,3 +59,7 @@ What each harness tool does depends on whether an LLM is connected:
 In every row, extracted values and suggestions become proposals; they are never written directly.
 
 The tool definitions follow the Anthropic/MCP `input_schema` shape. To run an agent loop, pass `registry(h).definitions(ctx, agent)` as the tools and route each tool-use block to `registry(h).call(agent, name, input, ctx)`.
+
+## Clinical model services (optional)
+
+`Harness(clinical_services=...)` adds the `case_workup`, `decision_cards`, `extract_entities` and `clinical_model` tools. An adapter for the Augsidius models is in [clinestra-agents](https://github.com/augsidius/clinestra-agents). A service that cannot answer raises `clinestra.providers.ClinicalServiceError`, and the tool falls back to its built-in behaviour.

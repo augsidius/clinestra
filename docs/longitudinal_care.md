@@ -9,12 +9,12 @@ Longitudinal care is care that continues over time, such as a chronic disease pr
 | Person and team | Who is this, and who is responsible? | `patient`, `relationship`, `provider`, `care_team_member`, `care_team`, `clinical_setting` |
 | Clinical picture | How are they now? | `condition`, `clinical_state`, `observation`, `medication`, `health_profile` |
 | Membership | Which programme, and why? | `cohort_membership` |
-| Programme | Which care model applies? | `protocol_assignment`, `careplan` |
+| Programme | Which plan of care applies? | `protocol_assignment`, `careplan` |
 | Commitments | What needs to be done, by whom, how often? | `care_action`, `task`, `routine`, `regimen`, `outcome` |
 | Path | Where are they in the process? | `journey` |
 | Contact and capture | What happened? | `encounter`, `clinical_record`, `note_page`, `assessment`, `journal_entry`, `clinical_document`, `conversation` |
 | Decision and permission | Who decided, and were they allowed to? | `proposal`, `approval`, `consent`, the timeline |
-| Care model | What are the rules of this kind of care? | `definition`, delivered in packs |
+| Definitions | What are the rules of this kind of care? | `definition`, delivered in packs |
 
 ## The care loop
 
@@ -39,7 +39,7 @@ An encounter definition with `workflow` starts that journey with every encounter
 | `gates` | Operations a state allows: `case_sheet`, `finalize_record`, `close_encounter`. A state with gates blocks anything it does not list. |
 | `advance_on` | Moves the journey when a record of the encounter enters a state. Without `from_states`, it only moves forward. |
 
-`stages` sets the label, category, color and `sla_minutes` shown on `GET /v1/workflows/{key}/board`.
+`stages` sets the label, category, color and `sla_minutes` used by a queue board.
 
 Care-team staff may force a move with a reason. Patients, agents and system actors may not. If an automatic move is refused, the journey stays put and the timeline records `journey.advance_skipped`.
 
@@ -62,9 +62,9 @@ A published definition is frozen. A change is a new version of the same key.
 
 There is no operation yet to move a patient already in care to a newer version. Close the old membership or assignment and open a new one.
 
-## Installing a care model
+## Installing a programme
 
-A care model adds definitions, not concepts. Typically it contains:
+A programme adds definitions, not concepts. Typically it contains:
 
 | You decide | Definition |
 |---|---|

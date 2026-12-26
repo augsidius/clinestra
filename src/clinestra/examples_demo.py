@@ -92,16 +92,12 @@ def run(h: Harness = None, quiet: bool = False) -> dict:
 
     say("── AI harness tools (patient context) ──")
     ctx = {"scope": "patient", "patient_id": p.id}
-    try:
-        from .server.agentic.tools import registry  # the AI tools are API-layer: pip install "clinestra[full]"
-    except ImportError:
-        say('Skipped. Install them with: pip install "clinestra[full]"')
-    else:
-        tools = registry(h)
-        say(f"{len(tools.list(ctx, agent))} tools for the agent in this context")
-        ex = tools.call(agent, "extract_observations", {"text": "BP 142/88, weight 59 kg"}, ctx)
-        say("Extracted → proposals:", [(e["code"], e["value"]) for e in ex["extracted"]])
-        say(tools.call(agent, "summarize_patient", {}, ctx)["summary"])
+    from .tools import registry
+    tools = registry(h)
+    say(f"{len(tools.list(ctx, agent))} tools for the agent in this context")
+    ex = tools.call(agent, "extract_observations", {"text": "BP 142/88, weight 59 kg"}, ctx)
+    say("Extracted → proposals:", [(e["code"], e["value"]) for e in ex["extracted"]])
+    say(tools.call(agent, "summarize_patient", {}, ctx)["summary"])
 
     say("── Document ──")
     doc = h.create(dr, "clinical_document", {"patient_id": p.id, "definition_key": "prescription",

@@ -21,8 +21,8 @@ Design principles:
   *proposals* that a clinician accepts or rejects.
 * **Agents propose, people decide.** The core only knows an agent as a kind of
   actor (``actor_type='agent'``): it may read, draft and propose, never decide,
-  and it needs the patient's ``ai`` consent. Agents themselves (models, tools,
-  skills, levels) live in the API layer, :mod:`clinestra.server.agentic`.
+  and it needs the patient's ``ai`` consent. What an agent may call is in
+  :mod:`clinestra.tools`. Running one (models, skills, levels) is clinestra-agents.
 * **Approvals.** States listed as gated (a note page becoming *approved*, or
   anything a definition lists) need someone other than the requester to approve.
 * **Definitions.** Fourteen concepts can be created from configured templates
@@ -30,19 +30,23 @@ Design principles:
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import html
 import json
 import os
+import threading
 import uuid
+import warnings
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
 from pydantic import BaseModel, ValidationError
 
 from . import engine
-from .audit import make_entry, verify_chain
-from .base import CLINICAL_DECIDERS, Actor, new_id, system_actor, utcnow, acting_role
+from .audit import MOVED, in_order, make_entry, record_hash, verify_chain, verify_records
+from .base import CLINICAL_DECIDERS, Actor, new_id, system_actor, utcnow, acting_role, admin_all_roles
 from .concepts.common import Effect, Instance
 from .concepts.definitions import DEF_CONFIGS, DEF_INSTANCE_KIND
 from .concepts.people import STANDARD_DEMOGRAPHICS
@@ -83,16 +87,33 @@ def _aware(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     if isinstance(dt, str):
-        dt = datetime.fromisoformat(dt)
+        dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _atomic(method):
+    """Everything the method writes, consequences and history included, is saved together or not at all."""
+    @functools.wraps(method)
+    def wrapped(self, actor, *args, **kwargs):
+        with self._transaction(actor.site):
+            return method(self, actor, *args, **kwargs)
+    return wrapped
 
 
 class Harness:
     def __init__(self, store: Optional[Store] = None, packs: Sequence[str] = ("core",),
                  evidence_provider: Optional[EvidenceProvider] = None, llm: Optional[LLMProvider] = None,
-                 blob_store: Optional[BlobStore] = None, max_reaction_depth: int = 4):
+                 blob_store: Optional[BlobStore] = None, max_reaction_depth: int = 4,
+                 clinical_services: Any = None):
         self.store = store or MemoryStore()
+        self._write_lock = threading.RLock()  # used only for a store that has no transaction()
+        if not hasattr(self.store, "transaction"):
+            warnings.warn(f"{type(self.store).__name__} has no transaction(): use it from one process only, and expect "
+                          "that a crash can save a record without its history. See clinestra.storage.Store.",
+                          UserWarning, stacklevel=2)
         self.evidence_provider = evidence_provider
+        # Optional hosted clinical models (case work-up, decision cards, extraction).
+        self.clinical_services = clinical_services
         self.llm = llm
         self.blobs = blob_store or MemoryBlobStore()
         self.max_reaction_depth = max_reaction_depth
@@ -145,6 +166,7 @@ class Harness:
             raise Invalid(f"Invalid {def_kind} config: {exc}") from exc
 
     # ════════════════════════════ generic operations ════════════════════════════
+    @_atomic
     def create(self, actor: Actor, kind: str, data: Union[BaseModel, dict], *, _depth: int = 0,
                _status: Optional[str] = None) -> Instance:
         spec = spec_for(kind)
@@ -181,8 +203,7 @@ class Harness:
                              definition_version=definition["version"] if definition else None, **given)
         except ValidationError as exc:
             raise Invalid(str(exc)) from exc
-        self._put(kind, rec)
-        self._audit(actor, self._pid(rec), f"{kind}.created", kind, rec.id, {"status": status})
+        self._save(actor, kind, rec, f"{kind}.created", {"status": status})
         post = getattr(self, f"_post_{kind}", None)
         if post:
             post(actor, rec, definition, _depth)
@@ -233,6 +254,7 @@ class Harness:
                 out.append(self._load(spec, doc))
         return out
 
+    @_atomic
     def update(self, actor: Actor, kind: str, id: str, patch: Union[BaseModel, dict]) -> Instance:
         spec = spec_for(kind)
         rec = self._raw(actor, kind, id)
@@ -253,10 +275,12 @@ class Harness:
             merged = hook(actor, rec, merged) or merged
         merged.update(updated_at=utcnow(), updated_by=actor.id)
         new = self._load(spec, merged)
-        self._put(kind, new)
-        self._audit(actor, self._pid(new), f"{kind}.updated", kind, id, {"fields": sorted(changes)})
+        self._save(actor, kind, new, f"{kind}.updated", {"fields": sorted(changes)})
+        if rec.get("patient_id") != self._pid(new):
+            self._audit(actor, rec.get("patient_id"), f"{kind}.{MOVED}", kind, id, {})
         return new
 
+    @_atomic
     def transition(self, actor: Actor, kind: str, id: str, to: str, reason: Optional[str] = None, *,
                    _approved: bool = False, _depth: int = 0) -> Instance:
         """Move a record to state ``to``. Returns the record, or an :class:`Approval` when the state is gated."""
@@ -279,14 +303,14 @@ class Harness:
         if moved:
             rec = moved(actor, rec, frm, to) or rec
         new = self._load(spec, rec)
-        self._put(kind, new)
-        self._audit(actor, self._pid(new), f"{kind}.{to}", kind, id, {"from": frm, "reason": reason})
+        self._save(actor, kind, new, f"{kind}.{to}", {"from": frm, "reason": reason})
         after = getattr(self, f"_after_{kind}", None)
         if after:
             after(actor, new, frm, to, _depth)
         self._react(kind, new, to, _depth)
         return self.get(system_actor(actor.site, "read"), kind, id)
 
+    @_atomic
     def delete(self, actor: Actor, kind: str, id: str, reason: str) -> Instance:
         """Soft delete. Records in a frozen state, and clinical data (use entered_in_error), cannot be deleted."""
         spec = spec_for(kind)
@@ -299,16 +323,26 @@ class Harness:
             raise Invalid("A reason is required to delete")
         self._authorize(actor, spec, "update", rec, existing=rec)
         rec.update(deleted=True, updated_at=utcnow(), updated_by=actor.id)
-        self._put(kind, self._load(spec, rec))
-        self._audit(actor, rec.get("patient_id"), f"{kind}.deleted", kind, id, {"reason": reason})
+        self._save(actor, kind, self._load(spec, rec), f"{kind}.deleted", {"reason": reason})
         return self._load(spec, rec)
 
     # ════════════════════════════ proposals and approvals ════════════════════════════
     def propose(self, actor: Actor, op: str, target_kind: str, data: Optional[dict] = None, *,
                 target_id: Optional[str] = None, to_state: Optional[str] = None, rationale: Optional[str] = None,
                 origin: Optional[str] = None, patient_id: Optional[str] = None) -> Instance:
-        spec_for(target_kind)
+        spec = spec_for(target_kind)
         data = data or {}
+        if op == "create":  # check the shape now, so a bad draft fails for its author, not when a clinician accepts it
+            clean = {k: v for k, v in data.items() if v is not None}
+            try:
+                spec.create_model(**clean)
+            except ValidationError as exc:
+                errs = [e for e in exc.errors() if not (e["type"] == "missing" and clean.get("definition_key"))]
+                if errs:
+                    allowed = ", ".join(n + ("*" if f.is_required() else "") for n, f in spec.create_model.model_fields.items())
+                    raise Invalid(f"Proposed {target_kind} does not match its schema: " + "; ".join(
+                        f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in errs[:6])
+                        + f". Fields ({'*'} required): {allowed}") from exc
         pid = patient_id or data.get("patient_id")
         if target_id and not pid:
             doc = self.store.get(target_kind, target_id, actor.site)
@@ -318,6 +352,7 @@ class Harness:
                                                "data": data, "to_state": to_state, "origin": origin,
                                                "rationale": rationale, "patient_id": pid})
 
+    @_atomic
     def accept_proposal(self, actor: Actor, proposal_id: str, edits: Optional[dict] = None) -> Instance:
         """A clinician accepts a proposal; the change is made under their name. ``edits`` amend the data first."""
         self._require_decider(actor)
@@ -331,12 +366,18 @@ class Harness:
             result = self.transition(actor, p["target_kind"], p["target_id"], p["to_state"], p.get("rationale"))
         else:
             result = self.update(actor, p["target_kind"], p["target_id"], data)
+        if p["target_kind"] == "care_action" and p["op"] == "create" and data.get("action_type") == "self_care" \
+                and result.status == "planned":
+            try:  # the clinician's acceptance is the decision: the patient can start their own routine now
+                result = self.transition(actor, "care_action", result.id, "active", "Accepted self-care")
+            except ClinestraError:
+                pass
         p.update(status="accepted", result_id=result.id, decided_by=actor.id, updated_at=utcnow(), updated_by=actor.id)
-        self._put("proposal", self._load(SPECS["proposal"], p))
-        self._audit(actor, p.get("patient_id"), "proposal.accepted", "proposal", proposal_id,
-                    {"target": p["target_kind"], "result_id": result.id})
+        self._save(actor, "proposal", self._load(SPECS["proposal"], p), "proposal.accepted",
+                   {"target": p["target_kind"], "result_id": result.id})
         return self._load(SPECS["proposal"], p)
 
+    @_atomic
     def reject_proposal(self, actor: Actor, proposal_id: str, reason: str) -> Instance:
         if actor.actor_type == "agent" or acting_role(actor) not in CLINICAL_DECIDERS | {"coordinator"}:
             raise PermissionDenied("Only a clinician or coordinator may reject a proposal")
@@ -344,10 +385,10 @@ class Harness:
         if p["status"] != "pending":
             raise InvariantViolation(f"Proposal is already {p['status']}")
         p.update(status="rejected", decided_by=actor.id, updated_at=utcnow(), updated_by=actor.id)
-        self._put("proposal", self._load(SPECS["proposal"], p))
-        self._audit(actor, p.get("patient_id"), "proposal.rejected", "proposal", proposal_id, {"reason": reason})
+        self._save(actor, "proposal", self._load(SPECS["proposal"], p), "proposal.rejected", {"reason": reason})
         return self._load(SPECS["proposal"], p)
 
+    @_atomic
     def decide_approval(self, actor: Actor, approval_id: str, approve: bool, note: Optional[str] = None) -> Instance:
         """Approve or reject a gated transition. Nobody decides their own request."""
         self._require_decider(actor)
@@ -360,9 +401,8 @@ class Harness:
             self.transition(actor, a["subject_kind"], a["subject_id"], a["to_state"], note, _approved=True)
         a.update(status="approved" if approve else "rejected", decided_by=actor.id, decision_note=note,
                  updated_at=utcnow(), updated_by=actor.id)
-        self._put("approval", self._load(SPECS["approval"], a))
-        self._audit(actor, a.get("patient_id"), f"approval.{a['status']}", "approval", approval_id,
-                    {"subject": f"{a['subject_kind']}:{a['subject_id']}", "to": a["to_state"]})
+        self._save(actor, "approval", self._load(SPECS["approval"], a), f"approval.{a['status']}",
+                   {"subject": f"{a['subject_kind']}:{a['subject_id']}", "to": a["to_state"]})
         return self._load(SPECS["approval"], a)
 
     def _request_approval(self, actor, kind, rec, to, reason):
@@ -373,9 +413,8 @@ class Harness:
         a = SPECS["approval"].model(id=new_id("apr"), site=actor.site, created_by=actor.id, status="pending",
                                     patient_id=rec.get("patient_id"), subject_kind=kind, subject_id=rec["id"],
                                     to_state=to, reason=reason)
-        self._put("approval", a)
-        self._audit(actor, rec.get("patient_id"), "approval.requested", "approval", a.id,
-                    {"subject": f"{kind}:{rec['id']}", "to": to})
+        self._save(actor, "approval", a, "approval.requested",
+                   {"subject": f"{kind}:{rec['id']}", "to": to})
         return a
 
     def _gated_states(self, spec: ConceptSpec, rec: dict) -> set:
@@ -439,6 +478,9 @@ class Harness:
         if spec.is_clinical(data) or effect.to in spec.clinical_to:
             return self.propose(sysa, "transition", effect.kind, target_id=target, to_state=effect.to, origin=origin,
                                 rationale=effect.rationale, patient_id=source.get("patient_id"))
+        current = self.store.get(effect.kind, target, sysa.site)
+        if current and effect.op == "transition" and current.get("status") == effect.to:
+            return self._load(spec, current)  # already there (e.g. the visit was closed by hand): nothing to do
         return self.transition(sysa, effect.kind, target, effect.to, effect.rationale, _depth=depth + 1)
 
     def _spawn(self, actor: Actor, kind: str, data: dict, origin: str, depth: int, rationale: Optional[str] = None):
@@ -511,8 +553,13 @@ class Harness:
                 return
             if op == "transition" and spec.kind in ("consent", "conversation", "journal_entry"):
                 return
+            # A task given to the patient (assignee_role "patient"): they may start or complete it, nothing else.
+            if (op == "transition" and spec.kind == "task" and (existing or doc).get("assignee_role") == "patient"
+                    and to in ("in_progress", "done")):
+                return
             raise PermissionDenied(f"Patients may not {op} {spec.kind}")
-        if actor.role not in spec.write_roles and acting_role(actor) not in spec.write_roles:
+        full_admin = actor.role == "admin" and actor.actor_type == "human" and admin_all_roles()  # pilot: admin holds every role
+        if not full_admin and actor.role not in spec.write_roles and acting_role(actor) not in spec.write_roles:
             raise PermissionDenied(f"Role '{actor.role}' may not {op} {spec.kind}")
         if acting_role(actor) == "admin" and (spec.is_clinical(doc) or (to and to in spec.clinical_to)):
             raise PermissionDenied("Administrators cannot write clinical records")
@@ -549,6 +596,7 @@ class Harness:
             raise InvariantViolation(
                 f"Definition '{definition.get('key')}' is not clinically approved and cannot be used in production")
 
+    @_atomic
     def review_definition(self, actor: Actor, definition_id: str, decision: str, notes: Optional[str] = None,
                           review_ref: Optional[str] = None) -> Instance:
         if actor.actor_type != "human" or actor.role not in ("admin", "clinical_lead"):
@@ -564,9 +612,8 @@ class Harness:
         rec["review_ref"] = review_ref
         rec["review_notes"] = notes
         rec.update(updated_at=utcnow(), updated_by=actor.id)
-        self._put("definition", self._load(SPECS["definition"], rec))
-        self._audit(actor, None, f"definition.review_{rec['review_status']}", "definition", definition_id,
-                    {"decision": decision, "review_ref": review_ref})
+        self._save(actor, "definition", self._load(SPECS["definition"], rec), f"definition.review_{rec['review_status']}",
+                   {"decision": decision, "review_ref": review_ref})
         return self.get(system_actor(actor.site, "read"), "definition", definition_id)
 
     def record_run(self, actor: Actor, **fields) -> str:
@@ -645,7 +692,8 @@ class Harness:
         if flags:
             other = self._raw(system_actor(actor.site, "read"), "patient", rec.related_patient_id)
             other.update(flags)
-            self._put("patient", self._load(SPECS["patient"], other))
+            self._save(system_actor(actor.site), "patient", self._load(SPECS["patient"], other), "patient.updated",
+                       {"fields": sorted(flags), "relationship_id": rec.id})
 
     # care team: the primary care provider is the member in the 'primary' role
     def _pre_care_team(self, actor, d, definition):
@@ -961,6 +1009,7 @@ class Harness:
         self.move_journey(system_actor(actor.site), rec.id, definition["config"]["initial"], "Journey started",
                           _depth=depth)
 
+    @_atomic
     def move_journey(self, actor: Actor, journey_id: str, to: str, reason: Optional[str] = None, *,
                      force: bool = False, _depth: int = 0) -> Instance:
         """Move a journey to another state. ``force`` (care-team staff, with a reason) skips the allowed transitions
@@ -993,8 +1042,7 @@ class Harness:
         if to in cfg.get("terminal", []):
             j["status"] = "completed"
         new = self._load(SPECS["journey"], j)
-        self._put("journey", new)
-        self._audit(actor, new.patient_id, "journey.moved", "journey", journey_id, {"from": cur, "to": to, "forced": forced})
+        self._save(actor, "journey", new, "journey.moved", {"from": cur, "to": to, "forced": forced})
         src = new.model_dump(mode="json")
         if cur and cur != to:
             for eff in (cfg.get("on_exit") or {}).get(cur, []):
@@ -1149,8 +1197,11 @@ class Harness:
     @staticmethod
     def _check_blocks(cfg, blocks):
         known = {b["key"] for b in cfg.get("blocks", [])}
-        if known and set(blocks) - known:
-            raise Invalid(f"Unknown blocks {sorted(set(blocks) - known)}. This page has: {sorted(known)}")
+        # Keys starting with "_" are the editor's own bookkeeping (e.g. _ai_dictated: sections filled by dictation and
+        # not yet accepted), not clinical fields; they never map to observations.
+        extra = {k for k in set(blocks) - known if not str(k).startswith("_")}
+        if known and extra:
+            raise Invalid(f"Unknown blocks {sorted(extra)}. This page has: {sorted(known)}")
 
     def _check_note_page(self, actor, rec, to):
         self._gate(actor, self._encounter_of(actor.site, "note_page", rec), "case_sheet")
@@ -1165,6 +1216,8 @@ class Harness:
             return
         cfg = self.store.get("definition", rec.definition_id, actor.site)["config"]
         enc = self.store.get("clinical_record", rec.record_id, actor.site).get("encounter_id")
+        # readings belong to the visit: a page finalized later (or a past visit entered now) keeps the visit's time
+        when = (self.store.get("encounter", enc, actor.site) or {}).get("start_at") if enc else None
         for b in cfg.get("blocks", []):
             v = rec.blocks.get(b["key"])
             if isinstance(v, str):  # choice/text inputs often carry numbers ("1", "2.6"); store them as numbers
@@ -1176,8 +1229,10 @@ class Harness:
                 self._spawn(actor, "observation", {"patient_id": rec.patient_id, "code": b["observation_code"],
                                                    "display": b["label"], "value": v, "unit": b.get("unit"),
                                                    "source_kind": "note_page", "source_id": rec.id,
-                                                   "encounter_id": enc}, f"note_page:{rec.id}", depth)
+                                                   "encounter_id": enc, **({"effective_at": when} if when else {})},
+                            f"note_page:{rec.id}", depth)
 
+    @_atomic
     def add_addendum(self, actor: Actor, page_id: str, text: str) -> Instance:
         """The only way to add to a finalized page."""
         p = self._raw(actor, "note_page", page_id)
@@ -1186,8 +1241,7 @@ class Harness:
             raise InvariantViolation("Addenda are for finalized pages; edit the page instead")
         p["addenda"] = (p.get("addenda") or []) + [{"text": text, "by": actor.id, "at": utcnow()}]
         new = self._load(SPECS["note_page"], p)
-        self._put("note_page", new)
-        self._audit(actor, new.patient_id, "note_page.addendum", "note_page", page_id, {})
+        self._save(actor, "note_page", new, "note_page.addendum", {})
         return new
 
     # assessments
@@ -1224,7 +1278,8 @@ class Harness:
                                 inputs_hash=hashlib.sha256(canonical.encode()).hexdigest())
         raw = self._raw(system_actor(actor.site, "read"), "assessment", rec.id)
         raw["usage_id"] = usage
-        self._put("assessment", self._load(SPECS["assessment"], raw))
+        self._save(system_actor(actor.site), "assessment", self._load(SPECS["assessment"], raw), "assessment.scored",
+                   {"usage_id": usage})
         self._assessment_effects(actor, rec, definition, depth, urgent=True)
 
     def _assessment_effects(self, actor, rec, definition, depth, urgent=False):
@@ -1340,6 +1395,7 @@ class Harness:
             rec.update(signed=True, signed_by=actor.id)
         return rec
 
+    @_atomic
     def share_document(self, actor: Actor, document_id: str) -> dict:
         """Release a ready, shareable document. Needs the patient's data_sharing consent."""
         d = self.get(actor, "clinical_document", document_id)
@@ -1379,7 +1435,8 @@ class Harness:
         if rec.care_action_id:
             ca = self._raw(system_actor(actor.site, "read"), "care_action", rec.care_action_id)
             ca["completions"] = (ca.get("completions") or []) + [rec.recorded_at]
-            self._put("care_action", self._load(SPECS["care_action"], ca))
+            self._save(system_actor(actor.site), "care_action", self._load(SPECS["care_action"], ca),
+                       "care_action.completion_logged", {"journal_entry_id": rec.id})
 
     # conversations
     @staticmethod
@@ -1398,6 +1455,7 @@ class Harness:
             self._raw(system_actor(actor.site, "read"), "patient", d["patient_id"])
         return d
 
+    @_atomic
     def add_turn(self, actor: Actor, conversation_id: str, content: str, proposals: Sequence[str] = ()) -> Instance:
         c = self._raw(actor, "conversation", conversation_id)
         self._authorize(actor, SPECS["conversation"], "read", c)
@@ -1410,9 +1468,8 @@ class Harness:
         c["turns"] = (c.get("turns") or []) + [turn]
         c.update(updated_at=utcnow(), updated_by=actor.id)
         new = self._load(SPECS["conversation"], c)
-        self._put("conversation", new)
-        self._audit(actor, new.patient_id, "conversation.turn", "conversation", conversation_id,
-                    {"speaker": actor.actor_type})
+        self._save(actor, "conversation", new, "conversation.turn",
+                   {"speaker": actor.actor_type})
         return new
 
     # consents
@@ -1453,7 +1510,7 @@ class Harness:
             status = engine.schedule_status(s.anchor or r.created_at, s.every_days, [], now, s.grace_days, s.until)
             have = {_aware(t.occurrence) for t in self.list(actor, "task", r.patient_id, routine_id=r.id)}
             for occ in status["occurrences"]:
-                at = _aware(datetime.fromisoformat(occ["due"]))
+                at = _aware(occ["due"])
                 if at in have or now - at > timedelta(days=s.grace_days + 1):
                     continue
                 data = {"title": r.title, **r.task_template, "patient_id": r.patient_id, "routine_id": r.id,
@@ -1491,7 +1548,8 @@ class Harness:
         out: List[dict] = []
         for t in self.list(actor, "task", patient_id):
             if t.status in ("open", "in_progress"):
-                out.append({"source": "task", "kind": "task", "id": t.id, "title": t.title, "performer": "care_team",
+                out.append({"source": "task", "kind": "task", "id": t.id, "title": t.title,
+                            "performer": "patient" if getattr(t, "assignee_role", None) == "patient" else "care_team",
                             "due": t.due_at.isoformat() if t.due_at else None, "priority": t.priority})
         for ca in self.list(actor, "care_action", patient_id):
             if ca.status == "active" and ca.schedule:
@@ -1556,10 +1614,23 @@ class Harness:
 
     def timeline(self, actor: Actor, patient_id: str) -> List[dict]:
         self.get(actor, "patient", patient_id)
-        return self.store.list("timeline", actor.site, patient_id)
+        return in_order(self.store.list("timeline", actor.site, patient_id))
 
     def verify_timeline(self, actor: Actor, patient_id: str) -> dict:
-        return verify_chain(self.timeline(actor, patient_id))
+        """Check that the history is intact and that the stored records still match it.
+
+        ``valid`` is false when either fails. ``broken_at`` is the entry to look at, ``records`` lists the records that
+        do not match, and ``unsealed`` counts those last written before 0.4.0, whose content cannot be checked yet.
+        """
+        with self._transaction(actor.site, readonly=True):  # one moment in time, so a write in progress is no alarm
+            entries = self.timeline(actor, patient_id)
+            docs = {(kind, d["id"]): d for kind in SPECS for d in self.store.list(kind, actor.site, patient_id)
+                    if d["site"] == actor.site}
+        out = {**verify_chain(entries), **verify_records(entries, docs)}
+        if out["records"]:
+            out["valid"] = False
+            out["broken_at"] = out["broken_at"] or out["records"][0]["entry"]
+        return out
 
     # ════════════════════════════ internals ════════════════════════════
     def _cascade(self, actor: Actor, kind: str, id: str, to: str, reason: str):
@@ -1567,8 +1638,7 @@ class Harness:
         doc = self.store.get(kind, id, actor.site)
         frm = doc["status"]
         doc.update(status=to, updated_at=utcnow(), updated_by=actor.id)
-        self._put(kind, self._load(SPECS[kind], doc))
-        self._audit(actor, doc.get("patient_id"), f"{kind}.{to}", kind, id, {"from": frm, "reason": reason, "cascade": True})
+        self._save(actor, kind, self._load(SPECS[kind], doc), f"{kind}.{to}", {"from": frm, "reason": reason, "cascade": True})
 
     @staticmethod
     def _pid(rec: Instance) -> Optional[str]:
@@ -1582,8 +1652,22 @@ class Harness:
         except ValidationError as exc:
             raise Invalid(str(exc)) from exc
 
-    def _put(self, kind: str, rec: Instance):
-        self.store.put(kind, rec.model_dump(mode="json", exclude=set(type(rec).model_computed_fields)))
+    @contextmanager
+    def _transaction(self, site: str, readonly: bool = False):
+        if hasattr(self.store, "transaction"):
+            with self.store.transaction(site, readonly=readonly):
+                yield
+        else:
+            with self._write_lock:
+                yield
+
+    def _save(self, actor: Actor, kind: str, rec: Instance, event: str, data: Optional[dict] = None):
+        """Store a record together with its history entry. The only way the harness writes a record."""
+        doc = rec.model_dump(mode="json", exclude=set(type(rec).model_computed_fields))
+        with self._transaction(actor.site):
+            before = record_hash(self.store.get(kind, rec.id, actor.site))
+            self.store.put(kind, doc)
+            self._audit(actor, self._pid(rec), event, kind, rec.id, data, _hashes=(record_hash(doc), before))
 
     def _raw(self, actor: Actor, kind: str, id: str) -> dict:
         doc = self.store.get(kind, id, actor.site)
@@ -1594,10 +1678,14 @@ class Harness:
         self._authorize(actor, spec_for(kind), "read", doc)
         return doc
 
-    def _audit(self, actor: Actor, patient_id: Optional[str], event: str, kind: str, subject_id: str, data: Optional[dict]):
+    @_atomic
+    def _audit(self, actor: Actor, patient_id: Optional[str], event: str, kind: str, subject_id: str, data: Optional[dict],
+               *, _hashes: tuple = (None, None)):
+        """Append to the timeline. Without ``_hashes`` the entry records an event and vouches for no content."""
         chain = patient_id or _SITE_CHAIN
-        prev = self.store.list("timeline", actor.site, chain)
-        e = make_entry(actor, chain, event, kind, subject_id, data, prev[-1]["hash"] if prev else None)
+        prev = in_order(self.store.list("timeline", actor.site, chain))
+        e = make_entry(actor, chain, event, kind, subject_id, data, prev[-1]["hash"] if prev else None, seq=len(prev),
+                       record_hash=_hashes[0], prev_record_hash=_hashes[1])
         self.store.put("timeline", e.model_dump(mode="json"))
 
 

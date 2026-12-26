@@ -13,7 +13,7 @@ import hashlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 
-__all__ = ["EvidenceProvider", "LLMProvider", "BlobStore", "MemoryBlobStore", "LocalBlobStore"]
+__all__ = ["EvidenceProvider", "LLMProvider", "BlobStore", "MemoryBlobStore", "LocalBlobStore", "ClinicalServiceError"]
 
 
 @runtime_checkable
@@ -67,3 +67,12 @@ class LocalBlobStore:
 
     def get(self, ref):
         return Path(ref).read_bytes()
+
+
+class ClinicalServiceError(RuntimeError):
+    """Raised by an optional clinical model service when it cannot answer. The tools then carry on without it.
+
+    Pass a service as ``Harness(clinical_services=...)``.
+    """
+
+    code = "unavailable"

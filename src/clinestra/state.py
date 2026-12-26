@@ -11,7 +11,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from ...storage import Store
+from .storage import Store
 
 __all__ = ["SiteState", "new_id"]
 

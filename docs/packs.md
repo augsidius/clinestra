@@ -11,7 +11,7 @@ These packs are included in the library and can be enabled without a download.
 | `medical_ward` | Inpatient medical admissions | Admission, ward round, observation and discharge pages, ward pathway, care team, routines, tasks |
 | `home_care` | Scheduled home visits | Home visit page and workflow, daily patient log, care team, routine, escalation task |
 
-Enable a pack, then restart the server:
+Enable a pack:
 
 ```bash
 clinestra pack install general_opd --enable
@@ -47,9 +47,9 @@ Each file holds one definition, or a list of them:
                                "data": {"protocol_key": "proto_htn", "cohort_membership_id": "$id"}}]}}
 ```
 
-Load it with `Harness(packs=["core", "./my_pack"])` or `clinestra serve --packs core,./my_pack`.
+Load it with `Harness(packs=["core", "./my_pack"])`.
 
-Pack definitions are published, shared by every site and read-only. A site can add its own versions through `POST /v1/definitions`. A site definition with the same key wins over the library one.
+Pack definitions are published, shared by every site and read-only. A site can add its own versions as `definition` records. A site definition with the same key wins over the library one.
 
 To see the config fields of a kind, run `clinestra schema KIND`. The built-in pack, and the worked example in the repository (`examples/packs/mdd`, not installed), are:
 

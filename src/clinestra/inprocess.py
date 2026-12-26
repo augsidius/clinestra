@@ -15,9 +15,9 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from ...base import Actor
-from ...errors import ClinestraError
-from ...spec import SPECS
+from .base import Actor
+from .errors import ClinestraError
+from .spec import SPECS
 from .tools import registry
 
 __all__ = ["HarnessError", "call", "identity", "AGENT_ID", "PORTAL_ID", "HARNESS_TOOLS", "tool_layer", "tool_concept_op"]
@@ -27,7 +27,8 @@ PORTAL_ID = "portal_service"
 _SERVICE_DEFAULTS = {AGENT_ID: {"role": "clinician", "actor_type": "agent"}, PORTAL_ID: {"role": "coordinator"}}
 
 HARNESS_TOOLS = {"generate_definition", "extract_observations", "summarize_patient", "clinical_reasoning", "fetch_clinical_data",
-                 "fetch_evidence", "pending_actions", "definition_schema"}
+                 "fetch_evidence", "pending_actions", "definition_schema", "case_workup", "decision_cards", "extract_entities",
+                 "clinical_model", "cohort_query"}
 CLINICAL_OPS = ("_list", "_get", "_create", "_update", "_transition", "_propose")
 _BY_PLURAL = {s.plural: s.kind for s in SPECS.values()}
 

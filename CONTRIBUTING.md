@@ -7,7 +7,6 @@ Issues and pull requests are welcome.
 ```bash
 pip install -e ".[dev]"
 pytest
-python scripts/gen_docs.py      # after changing spec.py: regenerates concepts, definitions and API docs
 ```
 
 ## Contributor agreement

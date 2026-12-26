@@ -24,7 +24,6 @@ Your organisation may give some people narrower access.
 
 ## In this section
 
-- [AI in clinical care](clinical_ai.md)
 - [Safeguards](clinical_safeguards.md)
 - [Consent](clinical_consent.md)
 - [Reviewing clinical content](clinical_review.md)

@@ -28,14 +28,41 @@ from typing import Any, Callable, Dict, List, Optional
 
 from pydantic import BaseModel
 
-from ...base import Actor
-from ...concepts.definitions import DEF_CONFIGS
-from ...errors import Invalid, NotFound, PermissionDenied
-from ...spec import SPECS, ConceptSpec
+from .base import Actor
+from .concepts.definitions import DEF_CONFIGS
+from .providers import ClinicalServiceError
+from .errors import Invalid, NotFound, PermissionDenied
+from .spec import SPECS, ConceptSpec
 
 __all__ = ["Tool", "ToolRegistry", "Context", "registry"]
 
 CONTEXTS = ("patient", "encounter", "setting", "general")
+
+_STR_LIST = {"type": "array", "items": {"type": "string"}}
+# Clinical models the site's own model stands in for when the hosted one is not granted (same purpose, structured output).
+_LLM_FALLBACKS = {
+    "care-plan": (
+        "You draft a care plan for clinician review from the case below. Use only facts in the case; never invent results. "
+        "Goals are short strings. Staff actions are tasks; things the patient does themself (daily or per shift) are self-care "
+        "actions with a frequency. Each item carries a one-line rationale. Flag anything urgent first.",
+        {"type": "object", "properties": {
+            "title": {"type": "string"}, "goals": _STR_LIST, "urgent": _STR_LIST,
+            "staff_tasks": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"}, "assignee_role": {"type": "string", "enum": ["clinician", "nurse", "coordinator"]},
+                "priority": {"type": "string", "enum": ["urgent", "high", "normal"]}, "rationale": {"type": "string"}},
+                "required": ["title", "rationale"]}},
+            "self_care": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"}, "details": {"type": "string"}, "frequency": {"type": "string"},
+                "rationale": {"type": "string"}}, "required": ["title", "details"]}},
+            "review_in": {"type": "string"}}, "required": ["title", "goals"]}),
+    "triage": (
+        "You triage the case below for a clinician. Use only facts in the case. Red flags are findings needing action now. "
+        "Urgency: emergency (now), urgent (today), soon (within days) or routine. Never diagnose; give the reasons.",
+        {"type": "object", "properties": {
+            "urgency": {"type": "string", "enum": ["emergency", "urgent", "soon", "routine"]}, "red_flags": _STR_LIST,
+            "reasons": _STR_LIST, "disposition": {"type": "string"}, "questions_to_ask": _STR_LIST},
+         "required": ["urgency", "reasons"]}),
+}
 
 
 class Context(BaseModel):
@@ -279,6 +306,80 @@ class ToolRegistry:
                     "medications": h.list(actor, "medication", pid, status="active"),
                     "careplans": [c for c in h.list(actor, "careplan", pid) if c.status in ("draft", "active")]}
 
+        _OPS = {"gt": lambda x, y: x > y, "ge": lambda x, y: x >= y, "lt": lambda x, y: x < y,
+                "le": lambda x, y: x <= y, "eq": lambda x, y: x == y}
+
+        def _num(v):
+            try:
+                return float(str(v).split("/")[0])
+            except (TypeError, ValueError):
+                return None
+
+        def cohort(actor, a, ctx):
+            """Patients of the site matching criteria on their latest results, conditions or overdue tasks."""
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            patients, obs, conds, tasks, blocked = {}, [], [], [], 0
+            want_c = any(c.get("condition") for c in (a.get("criteria") or []))
+            want_t = any(c.get("overdue_task") is not None for c in (a.get("criteria") or []))
+            for p in h.list(actor, "patient", None) if actor.actor_type != "agent" else [
+                    h.get(actor, "patient", d["id"]) for d in h.store.list("patient", actor.site, None)
+                    if h._has_consent(actor.site, d["id"], "ai")]:
+                if p.status != "active":
+                    continue
+                try:
+                    obs += [o for o in h.list(actor, "observation", p.id) if o.status != "entered_in_error"]
+                    conds += [x for x in h.list(actor, "condition", p.id) if x.status in ("active", "remission")] if want_c else []
+                    tasks += [t for t in h.list(actor, "task", p.id) if t.status in ("open", "in_progress")] if want_t else []
+                    patients[p.id] = p
+                except PermissionDenied:
+                    blocked += 1
+            latest = {}
+            for o in sorted(obs, key=lambda o: str(o.effective_at)):
+                latest[(o.patient_id, o.code)] = o
+            criteria = a.get("criteria") or []
+            if not criteria:  # discovery: what can be asked about
+                counts = {}
+                for (_, code), o in latest.items():
+                    counts.setdefault(code, {"code": code, "display": o.display, "unit": o.unit, "patients": 0})["patients"] += 1
+                return {"patients": len(patients), "observation_codes": sorted(counts.values(), key=lambda x: -x["patients"])[:80],
+                        "note": "Pass criteria to filter, e.g. {code: 'fev1_fvc', op: 'lt', value: 70}."}
+            out = []
+            for pid, p in patients.items():
+                hits, ok_all, ok_any = [], True, False
+                for c in criteria:
+                    found = None
+                    if c.get("code"):
+                        q = c["code"].lower()
+                        cand = [o for (ppid, code), o in latest.items() if ppid == pid and (q == code.lower() or q in code.lower()
+                                or q in (o.display or "").lower())]
+                        for o in cand:
+                            op = c.get("op", "present")
+                            v, ref = _num(o.value), _num(c.get("value"))
+                            if op == "present" or (op == "abnormal" and str(o.value).lower() not in ("normal", "false", "0")) or \
+                                    (op in _OPS and v is not None and ref is not None and _OPS[op](v, ref)):
+                                found = {"code": o.code, "display": o.display, "value": o.value, "unit": o.unit,
+                                         "at": str(o.effective_at)[:10]}
+                                break
+                    elif c.get("condition"):
+                        q = c["condition"].lower()
+                        m = next((x for x in conds if x.patient_id == pid and (q in x.code.lower() or q in (x.display or "").lower())), None)
+                        found = {"condition": m.display or m.code} if m else None
+                    elif c.get("overdue_task") is not None:
+                        q = str(c["overdue_task"]).lower()
+                        m = next((t for t in tasks if t.patient_id == pid and t.due_at and t.due_at < now
+                                  and (not q or q in (t.title or "").lower())), None)
+                        found = {"overdue_task": m.title, "due": str(m.due_at)[:10]} if m else None
+                    if found:
+                        hits.append(found)
+                        ok_any = True
+                    else:
+                        ok_all = False
+                if (ok_all if a.get("match", "all") == "all" else ok_any):
+                    out.append({"patient_id": pid, "name": p.name, "age_years": getattr(p, "age_years", None), "matched": hits})
+            return {"matched": len(out), "of": len(patients), "patients": out[: int(a.get("limit", 50))],
+                    **({"not_included": f"{blocked} patients without AI consent"} if blocked else {})}
+
         def summarize(actor, a, ctx):
             pid = need_pid(ctx, a)
             s = h.patient_summary(actor, pid)
@@ -320,8 +421,17 @@ class ToolRegistry:
 
         def evidence(actor, a, ctx):
             q = a["query"]
+            fallback_note = None
             if h.evidence_provider:
-                return {"source": "evidence_provider", "results": h.evidence_provider.search(q, int(a.get("limit", 5)))}
+                try:
+                    results = h.evidence_provider.search(q, int(a.get("limit", 5)))
+                    out = {"source": "evidence_provider", "results": results}
+                    last = getattr(h.evidence_provider, "last", None)   # the cited answer, when the provider gives one
+                    if isinstance(last, dict):
+                        out.update({k: last.get(k) for k in ("answer", "citations", "verification", "refusal", "refusal_code")})
+                    return out
+                except Exception as e:  # provider down or not enabled: fall back to the pack's own evidence
+                    fallback_note = f"Evidence provider unavailable ({getattr(e, 'code', type(e).__name__)}); pack evidence only."
             words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 2]
             hits = []
             for d in h.store.list("definition", actor.site, None):
@@ -333,7 +443,90 @@ class ToolRegistry:
                                  "pico": d["config"].get("pico"), "evidence": d["config"].get("evidence")})
             hits.sort(key=lambda x: -x["score"])
             return {"source": "pack_definitions", "results": hits[: int(a.get("limit", 5))],
-                    "note": None if hits else "No evidence provider connected and no pack evidence matched."}
+                    "note": fallback_note or (None if hits else "No evidence provider connected and no pack evidence matched.")}
+
+        svc = getattr(h, "clinical_services", None)
+
+        def _unavailable(e):
+            return {"available": False, "code": getattr(e, "code", type(e).__name__),
+                    "note": "This clinical model is not available here; continue with the record and the other tools."}
+
+        def _case_text(actor, ctx, a):
+            text = (a.get("text") or "").strip()
+            if a.get("include_record", True) and (ctx.patient_id or a.get("patient_id")):
+                rec = summarize(actor, {"patient_id": a.get("patient_id")}, ctx)["summary"]
+                text = (rec + ("\n\n" + text if text else "")).strip()
+            return text
+
+        def case_workup(actor, a, ctx):
+            pid = ctx.patient_id or a.get("patient_id")
+            key = f"{actor.site}:{pid}" if pid else None
+            first = a.get("new_case") or not (a.get("session_id") or (key and svc._session(key)))
+            text = _case_text(actor, ctx, a) if first else (a.get("text") or "")
+            try:
+                return {"available": True, **svc.case_workup(text, a.get("observations"), key, a.get("session_id"),
+                                                            a.get("provider_scope"), bool(a.get("new_case")), a.get("mode"))}
+            except ClinicalServiceError as e:
+                return _unavailable(e)
+
+        def cards(actor, a, ctx):
+            try:
+                return {"available": True, **svc.decision_cards(_case_text(actor, ctx, a), a.get("observations"),
+                                                                a.get("provider_scope"))}
+            except ClinicalServiceError as e:
+                return _unavailable(e)
+
+        def entities(actor, a, ctx):
+            pid = ctx.patient_id or a.get("patient_id")
+            try:
+                out = svc.extract(a["text"])
+            except ClinicalServiceError as e:
+                return {**_unavailable(e), "fallback": extract(actor, a, ctx) if pid else None}
+            props, medicines, skipped = [], [], []
+            if pid and a.get("propose", True):
+                for ent in out["entities"]:
+                    concept = ent.get("concept") or {}
+                    codes = ent.get("codes") or ent.get("coding") or []
+                    first = codes[0] if codes else {}
+                    code = str(first.get("code") or concept.get("id") or ent.get("text"))
+                    common = {"patient_id": pid, "code": code, "display": concept.get("name") or ent.get("text"),
+                              "system": first.get("system") or (getattr(svc, "SYSTEM", None) if concept.get("id") else None)}
+                    why = f"Extracted from {a.get('source_kind') or 'text'}: \"{ent.get('text', '')}\" ({ent.get('status', 'present')})"
+                    cat, kind, status = ent.get("category"), concept.get("kind"), ent.get("status", "present")
+                    try:
+                        if cat == "drug" or kind == "drug":
+                            medicines.append({"name": concept.get("name") or ent.get("text"), "as_said": ent.get("text")})
+                        elif kind in ("condition", "disorder", "disease") and status == "present":
+                            props.append(h.propose(actor, "create", "condition", {**common, "verification": "provisional",
+                                                   "encounter_id": ctx.encounter_id, "notes": why}, rationale=why))
+                        elif cat == "measurement" and ent.get("value") is not None and status != "absent":
+                            props.append(h.propose(actor, "create", "observation", {
+                                **common, "value": ent.get("value"), "unit": ent.get("unit"), "source_kind": a.get("source_kind"),
+                                "source_id": a.get("source_id"), "encounter_id": ctx.encounter_id}, rationale=why))
+                        elif status in ("present", "absent") and cat in ("symptom", "sign", "finding", "complaint", "history", None):
+                            props.append(h.propose(actor, "create", "observation", {
+                                **common, "value": status == "present", "source_kind": a.get("source_kind"),
+                                "source_id": a.get("source_id"), "encounter_id": ctx.encounter_id,
+                                **({"perceived_by": "patient"} if a.get("source_kind") in ("conversation", "ai_interview") else {})},
+                                rationale=why))
+                        else:
+                            skipped.append(ent.get("text"))
+                    except Invalid as e:
+                        skipped.append(f"{ent.get('text')}: {str(e)[:80]}")
+            return {"available": True, **out, "proposals": props, "medicines_mentioned": medicines, "not_proposed": skipped}
+
+        def any_model(actor, a, ctx):
+            text = _case_text(actor, ctx, a)
+            try:
+                return {"available": True, **svc.run(a["model"], text, a.get("params"))}
+            except ClinicalServiceError as e:
+                fb = next((v for k, v in _LLM_FALLBACKS.items() if a["model"].lower().replace("_", "-").endswith(k)), None)
+                if fb and h.llm:  # not granted to this key: the site's own model does it, same output shape
+                    system, schema = fb
+                    out = h.llm.complete(system, text, schema) or {}
+                    return {"available": True, "model": a["model"], "via": "site_model", "code": e.code,
+                            "lines": [], "content": None, "result": out}
+                return _unavailable(e)
 
         def reasoning(actor, a, ctx):
             pid = need_pid(ctx, a)
@@ -394,11 +587,24 @@ class ToolRegistry:
                  "question; with an LLM, reason over them and propose (never perform) actions.",
                  _obj({"question": {"type": "string"}, "patient_id": {"type": "string"}}, ["question"]),
                  P, "harness", reasoning),
-            Tool("pending_actions", "What is waiting for this patient (open tasks, due care "
-                 "actions, pending assessments and proposals).",
-                 _obj({"patient_id": {"type": "string"}}), P, "harness",
-                 lambda actor, a, ctx: h.pending_actions(actor, need_pid(ctx, a))),
-            Tool("fetch_evidence", "Look up evidence for a clinical question (evidence provider, else pack PICO/evidence).",
+            Tool("pending_actions", "What is waiting for this patient (open tasks, due care actions, pending assessments "
+                 "and proposals), each with its performer. When talking to the patient, pass performer 'patient': staff "
+                 "work and proposals under review are not theirs to act on.",
+                 _obj({"patient_id": {"type": "string"}, "performer": {"type": "string", "enum": ["patient", "care_team"]}}),
+                 P, "harness",
+                 lambda actor, a, ctx: [x for x in h.pending_actions(actor, need_pid(ctx, a))
+                                        if not a.get("performer") or x.get("performer") == a["performer"]]),
+            Tool("cohort_query", "Population questions across the site's patients: who has a latest result matching a "
+                 "threshold (code + op gt/ge/lt/le/eq/present/abnormal + value), an active condition, or an overdue task. "
+                 "Call with no criteria first to see which result codes exist. Returns names and the matching values.",
+                 _obj({"criteria": {"type": "array", "items": {"type": "object", "properties": {
+                     "code": {"type": "string"}, "op": {"type": "string", "enum": ["gt", "ge", "lt", "le", "eq", "present", "abnormal"]},
+                     "value": {}, "condition": {"type": "string"}, "overdue_task": {"type": "string"}}}},
+                     "match": {"type": "string", "enum": ["all", "any"]}, "limit": {"type": "integer"}}),
+                 ("setting", "general"), "harness", cohort),
+            Tool("fetch_evidence", "Look up evidence for a clinical question (evidence provider, else pack PICO/evidence). "
+                 "When the result has an answer with [n] markers, keep the markers in your reply and end with a Sources list "
+                 "(n. title, year, PMID or link, certainty). Never state evidence without its source.",
                  _obj({"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
                  CONTEXTS, "harness", evidence),
             Tool("definition_schema", "JSON schema of a definition kind's config (to write templates).",
@@ -410,7 +616,43 @@ class ToolRegistry:
                        "name": {"type": "string"}, "brief": {"type": "string"}}, ["def_kind", "key", "brief"]),
                  ("setting", "general"), "harness", generate),
         ]
+        if svc is not None:
+            obs = {"type": "array", "items": {"type": "object", "properties": {
+                "text": {"type": "string"}, "concept_id": {"type": "string"}, "present": {"type": "boolean"}}}}
+            scope = {"type": "array", "items": {"type": "string", "enum": ["ask", "examine", "measure", "test"]}}
+            reg += [
+                Tool("case_workup", "Case work-up for the patient in context: problems, possible conditions (unranked, "
+                     "must-not-miss flagged), missing observations to check and next best actions (ask, examine, measure, "
+                     "test), each with references. The first call sends the record; later calls send only what is new "
+                     "(text, or observations such as a missing observation answered present or absent) and the case is "
+                     "re-planned. Suggestions only: propose any task or order for a clinician to accept.",
+                     _obj({"text": {"type": "string"}, "observations": obs, "provider_scope": scope,
+                           "new_case": {"type": "boolean"}, "session_id": {"type": "string"},
+                           "include_record": {"type": "boolean"}, "patient_id": {"type": "string"},
+                           "mode": {"type": "string", "enum": ["high_speed", "balanced", "high_trust"]}}),
+                     P, "harness", case_workup),
+                Tool("decision_cards", "Evidence-based decision cards (CDS Hooks) for the case: emergency rule-outs, "
+                     "contraindications and interactions, diagnostic work-up and documentation gaps, as critical, warning "
+                     "or info alerts with sources. Add planned medicines or new findings in text.",
+                     _obj({"text": {"type": "string"}, "observations": obs, "provider_scope": scope,
+                           "include_record": {"type": "boolean"}, "patient_id": {"type": "string"}}),
+                     CONTEXTS, "harness", cards),
+                Tool("extract_entities", "Extract coded clinical entities (SNOMED CT / ICD-11) from text such as a "
+                     "conversation or transcript. Measured values become observation proposals for a clinician.",
+                     _obj({"text": {"type": "string"}, "source_kind": {"type": "string"}, "source_id": {"type": "string"},
+                           "propose": {"type": "boolean"}, "patient_id": {"type": "string"}}, ["text"]),
+                     CONTEXTS, "harness", entities),
+                Tool("clinical_model", "Run another clinical model on the case or a text. Purposes care-plan and triage always work when the site has a "
+                     "model of its own. When a model is not available, continue without it.",
+                     _obj({"model": {"type": "string", "description": "Model id, or a purpose: care-plan, triage"}, "text": {"type": "string"},
+                           "params": {"type": "object"}, "include_record": {"type": "boolean"},
+                           "patient_id": {"type": "string"}}, ["model"]),
+                     CONTEXTS, "harness", any_model),
+            ]
+        offers = getattr(svc, "offers", None)   # a service may leave some of its tools out
         for t in reg:
+            if offers and t.name in ("case_workup", "decision_cards", "extract_entities") and not offers(t.name):
+                continue
             self._add(t)
 
     # ───────────────────────── deterministic extraction ─────────────────────────

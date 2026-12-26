@@ -1,26 +1,26 @@
 # Clinestra
 
-**An open specification and runtime for longitudinal clinical care.**
+**The open SDK for longitudinal clinical care.**
 
-Clinestra defines how long-term care runs: how clinical workflows are defined, how they are managed over months and years, and how the elements of care interact. The primitives stay the same. The care model changes by installing templates and extensions on top, so a hypertension clinic, an antenatal programme and an occupational health service can run on one foundation.
+Clinestra defines how long-term care runs: how clinical workflows are defined, how they are managed over months and years, and how the elements of care interact. The primitives stay the same. What changes is the content: you install templates and extensions on top, so a hypertension clinic, an antenatal programme and an occupational health service can run on one foundation.
 
 It works in any care setting: hospitals and wards, clinics and OPDs, primary and community health, home care, telehealth, chronic care programmes, occupational health, and mental health services. Every element of care is a typed record with its own state machine and rules, enforced in code. Use Clinestra as a Python library, run it as a ready-made Clinical API, or give scoped tools to AI agents that can propose changes but never make a clinical decision.
 
 Clinestra does not compete with FHIR. FHIR is built for exchanging health data between systems. Clinestra describes how care runs over time. The two can be used together.
 
 ```bash
-pip install "clinestra[full]"
+pip install clinestra
 clinestra demo            # walk one patient through the whole care structure
-clinestra serve --dev     # Clinical API on http://127.0.0.1:8000/docs
 ```
 
-> **Status: alpha (0.3).** Clinestra is decision support: the clinician keeps the judgement. The bundled core pack is example content. Review it clinically before using them with patients.
+> **Status: alpha (0.4).** Clinestra is decision support: the clinician keeps the judgement. The bundled core pack is example content. Review it clinically before using them with patients.
 
 ---
 
 ## Contents
 
 - [Why Clinestra](#why-clinestra)
+- [The three repositories](#the-three-repositories)
 - [Install](#install)
 - [Get started in five minutes](#get-started-in-five-minutes)
 - [The care structure](#the-care-structure)
@@ -32,11 +32,8 @@ clinestra serve --dev     # Clinical API on http://127.0.0.1:8000/docs
 - [Packs](#packs)
 - [Adding your own content](#adding-your-own-content)
 - [The clinical engine](#the-clinical-engine)
-- [AI harness](#ai-harness)
-- [AI runtime, admin and patient portal](#ai-runtime-admin-and-patient-portal)
-- [The Clinical API](#the-clinical-api)
+- [Agent tools](#agent-tools)
 - [Standards and interoperability](#standards-and-interoperability)
-- [Deploying](#deploying)
 - [CLI reference](#cli-reference)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
@@ -48,27 +45,34 @@ clinestra serve --dev     # Clinical API on http://127.0.0.1:8000/docs
 
 Long-term care is more than a series of visits. Someone has to know who belongs in a programme, what is owed to them, what was missed, whether it is working, and what should change. Most systems store each visit and leave the rest to memory, spreadsheets or custom code for each disease. Clinestra makes that structure explicit:
 
-- **Care as a model, not a pile of notes.** Membership, programmes, commitments, paths and outcomes are records that interact over time.
-- **One foundation, many care models.** A new programme is a pack of versioned definitions, not new tables or a new product.
+- **Care as a structure, not a pile of notes.** Membership, programmes, commitments, paths and outcomes are records that interact over time.
+- **One foundation, many programmes.** A new programme is a pack of versioned definitions, not new tables or a new product.
 - **Patients stay on the version they started.** Publishing a new protocol doesn't silently change the rules for people already in care.
 - **Tiered automation.** Routine, non-clinical work happens automatically. Anything clinical becomes a **proposal** that a clinician accepts or rejects.
 - **Human in the loop by design.** AI agents need the patient's `ai` consent. They can read, draft and propose, and they can never prescribe, order, diagnose or sign.
-- **Provenance.** Every write is attributed to an authenticated actor and appended to a hash-chained timeline for that patient. If a record is altered later, the chain shows it.
+- **Provenance.** Every write is attributed to an authenticated actor and appended to a hash-chained timeline for that patient. If a record is altered outside the library, `verify_timeline` reports it.
 - **Mostly deterministic.** About 80% of the system needs no AI at all. Language models, evidence search and blob storage are pluggable providers.
 - **Content as data.** Case sheets, programmes, calculators and workflows are versioned definitions shipped in packs, not hard-coded screens.
 
+## The three repositories
+
+| Repository | What it is | How you use it |
+|---|---|---|
+| **clinestra** (this one) | The SDK: concepts, rules, engine, packs, stores, audit trail and agent tools | `pip install clinestra` |
+| [clinestra-agents](https://github.com/augsidius/clinestra-agents) | AI agents: levels, skills, approvals, your own model keys, voice interview | Fork it |
+| [clinestra-platform](https://github.com/augsidius/clinestra-platform) | HTTP API, sign-in, patient portal, consent forms, clinical notes | Fork it |
+
+The SDK needs neither of the others. The platform runs without the agents.
+
 ## Install
 
-Clinestra needs Python 3.9 or later.
+Clinestra needs Python 3.10 or later.
 
 | Command | What you get |
 |---|---|
-| `pip install clinestra` | The core library: concepts, rules, engine, harness, and in-memory, SQLite and Postgres stores, with no server or AI. Its only dependency is `pydantic`. |
-| `pip install "clinestra[server]"` | Adds the FastAPI Clinical API (`clinestra serve`). |
-| `pip install "clinestra[postgres]"` | Adds the Postgres driver. Needed only for Postgres. |
-| `pip install "clinestra[ai]"` | Adds the AI runtime: Claude with your own keys, encrypted secrets, admin and the patient portal. Includes `server`. |
-| `pip install "clinestra[full]"` | Everything above: core, Clinical API, Postgres and AI. |
-| `pip install "clinestra[dev]"` | Full, plus test and build tools, for contributors. |
+| `pip install clinestra` | The SDK, with in-memory and SQLite stores. Its only dependency is `pydantic`. |
+| `pip install "clinestra[postgres]"` | Adds the Postgres driver. |
+| `pip install "clinestra[mysql]"` | Adds the MySQL and MariaDB driver. |
 
 From a source checkout:
 
@@ -116,7 +120,7 @@ proposal = h.propose(agent, "create", "condition", {"patient_id": p.id, "code": 
 h.accept_proposal(dr, proposal.id)
 
 # Check that the audit chain is intact
-print(h.verify_timeline(dr, p.id))               # {'valid': True, 'checked': ..., 'broken_at': None}
+print(h.verify_timeline(dr, p.id))               # {'valid': True, 'checked': ..., 'broken_at': None, 'records': [], 'unsealed': 0}
 ```
 
 To keep data between runs, use SQLite:
@@ -128,20 +132,7 @@ h = Harness(store=SQLiteStore("care.db"), packs=["core"])
 
 ### 3. Use it over HTTP
 
-```bash
-clinestra serve --dev --db care.db
-```
-
-```bash
-curl -s -X POST localhost:8000/v1/patients \
-  -H 'X-Actor-Id: dr_rao' -H 'X-Actor-Role: clinician' -H 'X-Site: clinic_1' \
-  -H 'Content-Type: application/json' \
-  -d '{"name": "Asha K", "country": "IN", "gender": "female", "age_years": 34}'
-```
-
-Open `http://127.0.0.1:8000/docs` for the interactive API reference.
-
-> `--dev` trusts the `X-Actor-*` headers and is meant for localhost only. Anywhere else, use API keys (`--keys keys.json`) or your own identity provider. See [Deploying](#deploying).
+Fork [clinestra-platform](https://github.com/augsidius/clinestra-platform), which serves every concept as a REST route.
 
 ## The care structure
 
@@ -171,7 +162,7 @@ A `journey` definition is the workflow language. It names the states and allowed
 | `requires` | What must be done before leaving a state |
 | `gates` | Which operations a state allows: `case_sheet`, `finalize_record`, `close_encounter` |
 | `advance_on` | Moves the journey when a record reaches a state |
-| `stages` | Board labels and SLA minutes, shown at `GET /v1/workflows/{key}/board` |
+| `stages` | Board labels and SLA minutes, for a queue board |
 
 Care-team staff can force a move with a reason, and it is recorded as forced.
 
@@ -230,7 +221,7 @@ These rules are not guidelines. The harness checks them on every call, whether t
 | Frozen means frozen | Finalised pages, published definitions and completed plans refuse edits. |
 | Complete before final | Required note-page blocks and all assessment answers are needed before finalising. |
 | Consent governs sharing | Sharing a document needs `data_sharing` consent. Guardians act only within delegated scopes. |
-| Every write is attributed and hash-chained | `verify_timeline` detects tampering. |
+| Every write is attributed and hash-chained | A record and its history are saved together. `verify_timeline` detects altered history and altered records. |
 | Sites are isolated | Patient data is visible only within its site. Library content is shared and read-only. |
 | Reactions are bounded | Chains stop at `max_reaction_depth`. |
 
@@ -276,14 +267,14 @@ The repository also has a complete worked example, [examples/packs/mdd](examples
 
 ```bash
 clinestra packs                              # list the built-in packs
-clinestra serve --packs core,./my_pack       # load them into the server
+clinestra pack validate ./my_pack            # check your own
 ```
 
 ```python
 h = Harness(packs=["core", "./my_pack"])
 ```
 
-Pack definitions are published, shared by every site and read-only. A site can add its own version of any definition through `POST /v1/definitions`. A site definition with the same key takes precedence over the library one.
+Pack definitions are published, shared by every site and read-only. A site can add its own version of any definition as a `definition` record. A site definition with the same key takes precedence over the library one.
 
 ## Adding your own content
 
@@ -342,14 +333,15 @@ In effects, `$field` reads a field from the source record and `patient_id` is fi
 clinestra pack review-sheet ./htn_pack       # writes a CSV for clinical sign-off; changes nothing
 ```
 
-In production mode (`--mode production`), the server refuses definitions that have not been approved.
+In production mode (`CLINESTRA_MODE=production`), the harness refuses definitions that have not been approved.
 
 ### 3. Add a site definition at runtime
 
-```bash
-curl -X POST localhost:8000/v1/definitions -H 'Authorization: Bearer <admin key>' \
-  -H 'Content-Type: application/json' \
-  -d '{"def_kind": "task", "key": "task_bp_recheck", "version": 1, "name": "BP recheck", "config": {...}}'
+```python
+admin = Actor(id="admin", site="clinic_1", role="admin")
+d = h.create(admin, "definition", {"def_kind": "task", "key": "task_bp_recheck", "name": "BP recheck",
+                                   "config": {"title": "Recheck blood pressure"}})
+h.transition(admin, "definition", d.id, "published")
 ```
 
 ### 4. Plug in providers
@@ -358,8 +350,7 @@ curl -X POST localhost:8000/v1/definitions -H 'Authorization: Bearer <admin key>
 |---|---|---|
 | LLM | `complete(system, prompt, json_schema=None)` | Extraction, summaries, reasoning, drafting definitions |
 | Evidence | `EvidenceProvider` | `fetch_evidence` |
-| Storage | The `Store` protocol (`MemoryStore`, `SQLiteStore` and `PostgresStore` are included) | Bring your own database |
-| Identity | A callable `request → Actor` | Your SSO or JWT |
+| Storage | The `Store` protocol (`MemoryStore`, `SQLiteStore`, `PostgresStore` and `MySQLStore` are included) | Bring your own database |
 
 ### 5. Share it on Clinestra Hub
 
@@ -378,11 +369,11 @@ For content you want other care providers to install, Clinestra Hub uses a signe
 | `exposure_integral` | Cumulative exposure, for example occupational |
 | `boolean_gate` | Decision rules and triage |
 
-The engine also covers units, cadence (what is due and when), trajectories over time and overlays. It is available over HTTP too: `POST /v1/calculators/{kernel}`.
+The engine also covers units, cadence (what is due and when) and trajectories over time.
 
-## AI harness
+## Agent tools
 
-The AI tools need `clinestra[full]`. `registry(h)` turns the Clinical API into tools an AI agent can call. The tools use the common `{name, description, input_schema}` shape, so they work with Claude, MCP and most agent frameworks.
+`registry(h)` turns every concept into tools an AI agent can call. The tools use the common `{name, description, input_schema}` shape, so they work with Claude, MCP and most agent frameworks.
 
 - **Scoped contexts:** patient, encounter, setting or general. Pinned ids are removed from the schema and injected on every call, so a tool can never reach another patient's records.
 - **What an agent gets:** read tools, draft tools for note pages, documents and conversations, and `_propose` for everything else.
@@ -399,7 +390,7 @@ The AI tools need `clinestra[full]`. `registry(h)` turns the Clinical API into t
 Whatever an agent extracts or suggests becomes a proposal. Nothing it produces is written straight to the record.
 
 ```python
-from clinestra.server.agentic.tools import registry
+from clinestra.tools import registry
 
 agent = Actor(id="copilot", site="clinic_1", role="clinician", actor_type="agent")
 ctx = {"scope": "patient", "patient_id": p.id}
@@ -409,34 +400,7 @@ definitions = tools.definitions(ctx, actor=agent)  # hand these to your model
 result = tools.call(agent, "summarize_patient", {}, ctx)
 ```
 
-Over HTTP the tools are at `GET /v1/tools?scope=patient&patient_id=…` and `POST /v1/tools/call`. See [docs/ai_harness.md](docs/ai_harness.md).
-
-## AI runtime, admin and patient portal
-
-`pip install "clinestra[ai]"` mounts three more route groups on the same server:
-
-| Prefix | What |
-|---|---|
-| `/v1/ai` | Streamed AI features and configurable agents that run as an AI identity |
-| `/v1/admin` | Model providers with **your own keys** (Anthropic API, Amazon Bedrock, Google Vertex AI, Microsoft Foundry), model routing, policy and budgets, prompts, the usage and AI audit log, staff keys and agents |
-| `/v1/portal` | The patient app: OTP sign-in, site configuration and a voice intake interview |
-
-Provider keys are encrypted at rest and write-only. They are encrypted with `CLINESTRA_MASTER_KEY` if it is set, otherwise with a key file next to the database. Set `CLINESTRA_AI=0` to turn the AI routes off. See [docs/ai_runtime.md](docs/ai_runtime.md).
-
-## The Clinical API
-
-`clinestra serve` generates REST routes for every concept from the same registry:
-
-```
-GET    /v1/{concept}            list (filtered by patient, status, …)
-POST   /v1/{concept}            create
-GET    /v1/{concept}/{id}       read
-PATCH  /v1/{concept}/{id}       update
-POST   /v1/{concept}/{id}/...   transition
-DELETE /v1/{concept}/{id}       delete (only where the concept allows it)
-```
-
-It also has routes for proposals (accept or reject), approvals, timelines and verification, calculators, definitions and tools. Each route runs the same rules as the library. The full list is generated in [docs/api.md](docs/api.md), and it is live at `/docs`.
+See [Agent tools](docs/tools.md). To run whole agents, with skills, approvals and model keys, use [clinestra-agents](https://github.com/augsidius/clinestra-agents).
 
 ## Standards and interoperability
 
@@ -447,42 +411,15 @@ It also has routes for proposals (accept or reject), approvals, timelines and ve
 | **Concept model** | Typed resources and 18 definition kinds with typed fields, generated documentation and one registry. FHIR handles exchange with other systems; Clinestra models the care itself. |
 | **Content** | Local packs use `pack.json` with checksums. Hub publishes signed `clinestra.pack/v1` packs. The runtime does not yet verify those signatures, and local codes are not mapped between sites. |
 | **AI tools** | Tool definitions follow the Anthropic and MCP `input_schema` shape. |
-| **Audit** | A hash-chained per-patient timeline (`/v1/…/timeline`, `verify_timeline`). |
-| **Data residency** | Self-hosted. Your database and your model keys stay in your infrastructure, which suits data-protection requirements such as India's DPDP Act. |
-
-## Deploying
-
-Create a project, pointing at your own Postgres database or at SQLite:
-
-```bash
-clinestra init --yes --mode production \
-  --database-url postgresql://clinestra:YOUR_PASSWORD@db.example.org:5432/clinestra
-clinestra db check
-clinestra db migrate
-clinestra doctor --production
-clinestra serve --host 0.0.0.0
-```
-
-`init` writes `.env` and a hashed keys file, and prints the first admin key once. You can also set `CLINESTRA_DATABASE_URL` in `.env` yourself.
-
-Authentication works in one of three ways:
-
-- **API keys:** clients send `Authorization: Bearer <key>`. Manage them with `clinestra keys`.
-- **Your identity provider:** `create_app(harness, auth=my_auth)`.
-- **`--dev` headers:** for localhost only.
-
-In `pilot` mode unapproved content is allowed. `production` mode refuses it.
-
-See [Setup](docs/setup.md), [Configuration](docs/configuration.md) and [Deployment](docs/deployment.md).
+| **Audit** | A hash-chained per-patient timeline (`verify_timeline`). |
+| **Data residency** | Self-hosted. Your database stays in your infrastructure, which suits data-protection requirements such as India's DPDP Act. |
 
 ## CLI reference
 
 | Area | Commands |
 |---|---|
-| Setup | `init`, `doctor`, `config`, `env show`, `env check` |
+| Tour | `demo` |
 | Database | `db url`, `db check`, `db migrate`, `db info`, `db copy` |
-| Server | `serve`, `demo` |
-| API keys | `keys create`, `keys list`, `keys revoke`, `keys import`, `keys generate` |
 | Packs | `packs`, `pack list`, `pack info`, `pack new`, `pack validate`, `pack install`, `pack review-sheet` |
 | Reference | `concepts`, `schema`, `version` |
 | Audit | `audit verify` |
@@ -493,11 +430,12 @@ See the [CLI guide](docs/cli.md).
 
 | Doc | Covers |
 |---|---|
-| [longitudinal_care.md](docs/longitudinal_care.md) | The care model: elements, workflows, time and versioning |
-| [quickstart.md](docs/quickstart.md) | Install to first API call |
-| [guides.md](docs/guides.md) | How to do one task at a time |
-| [flows.md](docs/flows.md) | Complete example scenarios |
-| [api_basics.md](docs/api_basics.md) | The pattern every route follows |
+| [longitudinal_care.md](docs/longitudinal_care.md) | How care is structured: elements, workflows, time and versioning |
+| [quickstart.md](docs/quickstart.md) | Install to first signed record |
+| [how_it_works.md](docs/how_it_works.md) | Terms, and what happens on a write |
+| [packs.md](docs/packs.md) | Writing and installing packs |
+| [tools.md](docs/tools.md) | Tools for AI agents |
+| [deployment.md](docs/deployment.md) | Stores, backups, settings, periodic work |
 | [cli.md](docs/cli.md) | Every command |
 | [clinical_overview.md](docs/clinical_overview.md) | Clinical use, for care teams and clinical leads |
 
@@ -508,13 +446,12 @@ Issues and pull requests are welcome. Clinical content (packs) and code are revi
 ```bash
 pip install -e ".[dev]"
 pytest
-python scripts/gen_docs.py      # regenerate concepts, definitions and API docs after changing spec.py
 ```
 
 To report a security issue, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 
 ## Licence
 
-Clinestra is licensed under **AGPL-3.0-or-later**; see [LICENSE](LICENSE) and [LICENSE-NOTICE.md](LICENSE-NOTICE.md). The PHQ-9 and GAD-7 item text is free to use. The example MDD pack in this repository must be clinically reviewed before use with patients.
+Clinestra is licensed under **Apache-2.0** from version 0.4.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). Versions up to 0.3.0 stay under AGPL-3.0-or-later. [clinestra-agents](https://github.com/augsidius/clinestra-agents) and [clinestra-platform](https://github.com/augsidius/clinestra-platform) are AGPL-3.0-or-later. The PHQ-9 and GAD-7 item text is free to use. The example MDD pack in this repository must be clinically reviewed before use with patients.
 
 Built by [Augsidius](https://augsidius.com).

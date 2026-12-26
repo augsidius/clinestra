@@ -6,8 +6,8 @@ Clinestra runs longitudinal care. An application or agent submits operations to 
 
 | Term | Definition |
 |---|---|
-| **Harness** | The component that performs all reads and writes and enforces the rules. The HTTP API and the agent tools both call it. |
-| **Actor** | The identity performing an operation: an id, a site, a role, and whether it is a person or an agent. Over HTTP, the actor is derived from the credential. |
+| **Harness** | The component that performs all reads and writes and enforces the rules. Your code and the agent tools both call it. |
+| **Actor** | The identity performing an operation: an id, a site, a role, and whether it is a person or an agent. |
 | **Site** | The tenant boundary. Records in one site are not visible from another. |
 | **Resource** | One of the 31 typed records, such as a patient, an observation or a careplan. |
 | **Lifecycle** | The permitted states of a resource and the permitted transitions between them. |
@@ -21,13 +21,13 @@ Clinestra runs longitudinal care. An application or agent submits operations to 
 
 ## Processing of a write
 
-1. The credential is resolved to an actor.
+1. Your application says who the actor is.
 2. The site boundary and the actor's role are checked.
 3. Consent requirements, the resource's lifecycle and its validation rules are checked.
 4. The record is stored and the write is appended to the patient's timeline.
 5. Any matching reactions run. Effects on clinical resources are stored as proposals, and other effects are applied directly.
 
-A failed check stops the operation and returns an error. See [status codes](api_basics.md#status-codes).
+A failed check stops the operation and returns an error.
 
 ## Clinical and administrative operations
 
@@ -35,12 +35,11 @@ An operation is *clinical* if it records or changes a clinical decision, for exa
 
 ## Agents
 
-An agent is an actor whose type is `agent`. It may read the record of a patient with an active `ai` consent, draft note pages, documents and conversations, and submit proposals. Its tools are scoped to a context, such as one patient, and the context sets the patient identifier, so the model cannot supply a different one. See [AI harness](ai_harness.md).
+An agent is an actor whose type is `agent`. It may read the record of a patient with an active `ai` consent, draft note pages, documents and conversations, and submit proposals. Its tools are scoped to a context, such as one patient, and the context sets the patient identifier, so the model cannot supply a different one. See [Agent tools](tools.md).
 
 ## Further reading
 
 - [Quickstart](quickstart.md)
-- [How-to guides](guides.md)
-- [Example flows](flows.md)
-- [API conventions](api_basics.md)
+- [Packs](packs.md)
+- [Agent tools](tools.md)
 - [Clinical use](clinical_overview.md)

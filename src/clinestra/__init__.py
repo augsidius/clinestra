@@ -9,8 +9,8 @@ from .errors import ClinestraError, Invalid, InvariantViolation, NotFound, Permi
 from .harness import Harness
 from .providers import BlobStore, EvidenceProvider, LLMProvider, LocalBlobStore, MemoryBlobStore
 from .spec import SPECS
-from .storage import MemoryStore, PostgresStore, SQLiteStore  # psycopg is imported only when a PostgresStore is made
+from .storage import MemoryStore, MySQLStore, PostgresStore, SQLiteStore  # database drivers are imported on first use
 
-__all__ = ["__version__", "Harness", "Actor", "SPECS", "MemoryStore", "SQLiteStore", "PostgresStore", "ClinestraError", "NotFound",
+__all__ = ["__version__", "Harness", "Actor", "SPECS", "MemoryStore", "SQLiteStore", "PostgresStore", "MySQLStore", "ClinestraError", "NotFound",
            "PermissionDenied", "InvariantViolation", "Invalid", "EvidenceProvider", "LLMProvider",
            "BlobStore", "MemoryBlobStore", "LocalBlobStore"]

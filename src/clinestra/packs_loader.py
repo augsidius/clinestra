@@ -20,9 +20,11 @@ from typing import List, Union
 
 from .errors import Invalid
 
-__all__ = ["Pack", "load_pack", "builtin_packs", "BUILTIN_DIR"]
+__all__ = ["Pack", "load_pack", "builtin_packs", "BUILTIN_DIR", "PACK_DIRS", "DEFAULT_PACKS"]
 
 BUILTIN_DIR = Path(__file__).parent / "packs"
+PACK_DIRS: List[Path] = [BUILTIN_DIR]   # folders searched by name; an application can add its own
+DEFAULT_PACKS: List[str] = ["core"]     # loaded when CLINESTRA_PACKS is not set
 
 
 @dataclass
@@ -42,14 +44,14 @@ class Pack:
 
 
 def builtin_packs() -> List[str]:
-    return sorted(p.name for p in BUILTIN_DIR.iterdir() if (p / "pack.json").exists())
+    return sorted(p.name for folder in PACK_DIRS for p in folder.iterdir() if (p / "pack.json").exists())
 
 
 def load_pack(source: Union[str, Path]) -> Pack:
     """Load a pack from a folder path, or by name for a built-in pack (``"core"``)."""
     path = Path(source)
     if not (path / "pack.json").exists():
-        path = BUILTIN_DIR / str(source)
+        path = next((d / str(source) for d in PACK_DIRS if (d / str(source) / "pack.json").exists()), path)
     if not (path / "pack.json").exists():
         raise Invalid(f"No pack found at '{source}'. Built-in packs: {builtin_packs()}")
     manifest = json.loads((path / "pack.json").read_text(encoding="utf-8"))

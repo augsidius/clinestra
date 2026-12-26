@@ -1,4 +1,5 @@
-"""Store behaviour on every backend. PostgreSQL runs only when CLINESTRA_TEST_POSTGRES_URL is set."""
+"""Store behaviour on every backend. PostgreSQL and MySQL run only when
+CLINESTRA_TEST_POSTGRES_URL and CLINESTRA_TEST_MYSQL_URL are set."""
 import os
 import threading
 
@@ -6,9 +7,10 @@ import pytest
 
 from clinestra import Actor, Harness
 from clinestra.settings import database_url, load_env
-from clinestra.storage import MemoryStore, PostgresStore, SQLiteStore, redact_url, store_from_url
+from clinestra.storage import MemoryStore, MySQLStore, PostgresStore, SQLiteStore, redact_url, store_from_url
 
 PG = os.environ.get("CLINESTRA_TEST_POSTGRES_URL")
+MYSQL = os.environ.get("CLINESTRA_TEST_MYSQL_URL")
 DR = Actor(id="d", site="s", role="clinician")
 
 
@@ -18,10 +20,18 @@ def _reset():
         c.execute("DROP TABLE IF EXISTS docs")
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
+@pytest.fixture(params=["sqlite", "postgres", "mysql"])
 def store(request, tmp_path):
     if request.param == "sqlite":
         yield SQLiteStore(str(tmp_path / "t.db"))
+        return
+    if request.param == "mysql":
+        if not MYSQL:
+            pytest.skip("CLINESTRA_TEST_MYSQL_URL is not set")
+        s = MySQLStore(MYSQL)
+        s._run("DELETE FROM docs")
+        yield s
+        s.close()
         return
     if not PG:
         pytest.skip("CLINESTRA_TEST_POSTGRES_URL is not set")
@@ -115,12 +125,56 @@ def test_connection_error_hides_password():
     assert err.value.__cause__ is None
 
 
+def test_ids_are_exact_and_text_is_kept(store):
+    for i in ("a", "A", "a ", "é", "e"):
+        store.put("patient", doc(i, name=f"<{i}> 😀", big=1e16, n=1.50))
+    assert len(store.list("patient", "s")) == 5
+    assert store.get("patient", "A", "s")["name"] == "<A> 😀" and store.get("patient", "É", "s") is None
+
+
+def test_transactions_nest_and_undo(store):
+    with store.transaction("s"):
+        store.put("obs", doc("kept"))
+        with pytest.raises(ValueError):
+            with store.transaction("s"):
+                store.put("obs", doc("undone"))
+                raise ValueError
+        assert store.get("obs", "undone", "s") is None
+        with store.transaction("other"):
+            store.put("obs", doc("second", site="other"))
+    assert store.get("obs", "kept", "s") and store.get("obs", "second", "other")
+    with pytest.raises(ValueError):
+        with store.transaction("s"):
+            store.put("obs", doc("gone"))
+            raise ValueError
+    assert store.get("obs", "gone", "s") is None
+    with store.transaction("s", readonly=True):
+        assert [d["id"] for d in store.list("obs", "s")] == ["kept"]
+
+
+def test_mysql_url_options():
+    o = MySQLStore._parse("mysql://us%40er:p%2Fw@db:3307/care")
+    assert (o["user"], o["password"], o["host"], o["port"], o["database"]) == ("us@er", "p/w", "db", 3307, "care")
+    assert "ssl" not in o and MySQLStore._parse("mysql://u:p@db/care?ssl=true")["ssl"].check_hostname
+    for bad in ("mysql://u:hidden@db", "mysql://u:hidden@db/care?sslmode=require"):
+        with pytest.raises(ValueError) as err:
+            MySQLStore._parse(bad)
+        assert "hidden" not in str(err.value)
+
+
+def test_mysql_connection_error_hides_password():
+    pytest.importorskip("pymysql")
+    with pytest.raises(RuntimeError) as err:
+        MySQLStore("mysql://user:s3cret-pw@127.0.0.1:1/none")
+    assert "s3cret-pw" not in str(err.value) and err.value.__cause__ is None
+
+
 def test_store_from_url(tmp_path):
     assert isinstance(store_from_url(None), MemoryStore)
     assert isinstance(store_from_url(str(tmp_path / "a.db")), SQLiteStore)
     assert isinstance(store_from_url("sqlite:///" + (tmp_path / "b.db").as_posix()), SQLiteStore)
     with pytest.raises(ValueError) as err:
-        store_from_url("mysql://u:hidden@h/d")
+        store_from_url("oracle://u:hidden@h/d")
     assert "hidden" not in str(err.value)
     assert redact_url("postgresql://u:p@h:5/d") == "postgresql://u:***@h:5/d"
 
