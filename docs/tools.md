@@ -1,5 +1,7 @@
 # Agent tools
 
+Give your own model or agent safe access to a patient record. To run ready-made agents instead, see [clinestra-agents](https://github.com/augsidius/clinestra-agents/blob/main/docs/using_agents.md).
+
 `registry(h)` from `clinestra.tools` returns a `ToolRegistry`. It has two layers of tools:
 
 1. **Concept tools**, generated for every concept:
@@ -20,6 +22,8 @@
 Pinned ids are removed from the tool schemas the model sees, and they are injected on every call. A tool cannot reach a record that belongs to another patient than the one in its context.
 
 ```python
+from clinestra.tools import registry
+
 ctx = {"scope": "patient", "patient_id": p.id}
 tools = registry(h).definitions(ctx, actor=agent)        # [{name, description, input_schema}]
 result = registry(h).call(agent, "summarize_patient", {}, ctx)
@@ -62,4 +66,4 @@ The tool definitions follow the Anthropic/MCP `input_schema` shape. To run an ag
 
 ## Clinical model services (optional)
 
-`Harness(clinical_services=...)` adds the `case_workup`, `decision_cards`, `extract_entities` and `clinical_model` tools. An adapter for the Augsidius models is in [clinestra-agents](https://github.com/augsidius/clinestra-agents). A service that cannot answer raises `clinestra.providers.ClinicalServiceError`, and the tool falls back to its built-in behaviour.
+`Harness(clinical_services=...)` adds the `case_workup`, `decision_cards`, `extract_entities` and `clinical_model` tools. An adapter for the Augsidius models is in [clinestra-agents](https://github.com/augsidius/clinestra-agents/blob/main/docs/clinical_models.md). A service that cannot answer raises `clinestra.providers.ClinicalServiceError`, and the tool falls back to its built-in behaviour.

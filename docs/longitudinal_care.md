@@ -45,7 +45,7 @@ Care-team staff may force a move with a reason. Patients, agents and system acto
 
 ## Time
 
-A schedule has `every_days`, `anchor`, `until` and `grace_days`. Each occurrence is done, due, overdue or missed, and adherence comes from those. `POST /v1/routines/run` raises tasks without duplicating an occurrence.
+A schedule has `every_days`, `anchor`, `until` and `grace_days`. Each occurrence is done, due, overdue or missed, and adherence comes from those. `h.run_routines(actor)`, or `POST /v1/routines/run` on the platform, raises tasks without duplicating an occurrence.
 
 Rules read the current picture only. For each observation code they see the latest numeric value.
 
@@ -75,7 +75,7 @@ A programme adds definitions, not concepts. Typically it contains:
 | What is captured | `note_page`, `assessment`, `journal_plugin` |
 | What happens when data changes | `reaction` |
 
-Protocols, regimens, reactions and cohorts need a citation and an approval from someone other than the author before they can be published. In production mode, unapproved definitions are refused.
+Protocols, regimens, reactions and cohorts need [evidence and an independent approval](safety_rules.md#publishing-clinical-content) before they can be published. In production mode, unapproved definitions are refused.
 
 ## Not built yet
 

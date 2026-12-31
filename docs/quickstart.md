@@ -11,6 +11,13 @@ pip install clinestra
 clinestra demo
 ```
 
+SQLite needs nothing else. For another database, install its driver:
+
+| Command | Adds |
+|---|---|
+| `pip install "clinestra[postgres]"` | Postgres |
+| `pip install "clinestra[mysql]"` | MySQL 8 and MariaDB 10.6+ |
+
 ## 2. Record a visit
 
 ```python
@@ -30,13 +37,15 @@ print([(o.code, o.value) for o in h.list(dr, "observation", p.id)])
 print(h.verify_timeline(dr, p.id)["valid"])
 ```
 
-Your application decides who the `Actor` is. The harness decides what that actor may do.
+Your application decides who the `Actor` is. The harness decides what that actor may do. Finalizing the page wrote its coded fields as observations, and the timeline holds every step.
 
 ## Next
 
 - [How it works](how_it_works.md)
+- [Concepts](concepts.md)
+- [Safety rules](safety_rules.md)
 - [Longitudinal care](longitudinal_care.md)
 - [Packs](packs.md)
 - [Agent tools](tools.md)
 - [CLI](cli.md)
-- To serve this over HTTP, fork [clinestra-platform](https://github.com/augsidius/clinestra-platform)
+- To serve this over HTTP, fork [clinestra-platform](https://github.com/augsidius/clinestra-platform/blob/main/docs/quickstart.md)

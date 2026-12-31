@@ -30,8 +30,8 @@ class HealthProfileConfig(DefConfig):
 
 
 class CohortConfig(DefConfig):
-    rule: Optional[str] = Field(None, description="safe_eval expression over patient facts (age, gender, conditions, latest_<code>)")
-    manual_only: bool = True
+    rule: Optional[str] = Field(None, description="safe_eval expression over patient facts (age, gender, country, cond_<code>, state_<state>, obs_<code>)")
+    manual_only: bool = Field(True, description="Set to false to let suggest_cohorts propose patients who match the rule")
     protocols: List[str] = Field(default_factory=list, description="Protocol keys surfaced to members")
     entry_actions: List[Effect] = Field(default_factory=list)
     exit_actions: List[Effect] = Field(default_factory=list)

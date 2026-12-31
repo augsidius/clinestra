@@ -9,10 +9,10 @@ Clinestra runs longitudinal care. An application or agent submits operations to 
 | **Harness** | The component that performs all reads and writes and enforces the rules. Your code and the agent tools both call it. |
 | **Actor** | The identity performing an operation: an id, a site, a role, and whether it is a person or an agent. |
 | **Site** | The tenant boundary. Records in one site are not visible from another. |
-| **Resource** | One of the 31 typed records, such as a patient, an observation or a careplan. |
+| **Resource** | One of the 31 [typed records](concepts.md), such as a patient, an observation or a careplan. |
 | **Lifecycle** | The permitted states of a resource and the permitted transitions between them. |
 | **Frozen state** | A state in which a record can no longer be edited, such as a finalized note page. |
-| **Definition** | A versioned template that configures a resource, such as a case sheet layout or a protocol. A published definition cannot be changed. |
+| **Definition** | A [versioned template](definitions.md) that configures a resource, such as a case sheet layout or a protocol. A published definition cannot be changed. |
 | **Pack** | A distributable set of definitions. |
 | **Reaction** | A configured response to a record entering a given state. |
 | **Proposal** | A pending change submitted by an agent or a reaction, which takes effect only if a clinician accepts it. |
@@ -27,7 +27,7 @@ Clinestra runs longitudinal care. An application or agent submits operations to 
 4. The record is stored and the write is appended to the patient's timeline.
 5. Any matching reactions run. Effects on clinical resources are stored as proposals, and other effects are applied directly.
 
-A failed check stops the operation and returns an error.
+A failed check stops the operation and returns an error. See [Safety rules](safety_rules.md).
 
 ## Clinical and administrative operations
 

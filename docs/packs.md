@@ -51,10 +51,14 @@ Load it with `Harness(packs=["core", "./my_pack"])`.
 
 Pack definitions are published, shared by every site and read-only. A site can add its own versions as `definition` records. A site definition with the same key wins over the library one.
 
-To see the config fields of a kind, run `clinestra schema KIND`. The built-in pack, and the worked example in the repository (`examples/packs/mdd`, not installed), are:
+To see the config fields of a kind, run `clinestra schema KIND`. The default pack, and the worked example in the repository (`examples/packs/mdd`, not installed), are:
 
 - **core:** general and surgery health profiles, the standard care team, OPD/teleconsult encounters, a general case sheet, a vitals chart, prescription/report/consent documents, a clinic setting, vitals and medication journals, a BMI calculator, a ward vitals routine, a follow-up task, an OPD flow journey, a hypertension careplan, conversation structures (clinician copilot, patient coach, general assistant) and an "outcome achieved" reaction.
 - **mdd:** PHQ-9, GAD-7, the MDD cohort (entry creates a depression profile and proposes the acute-phase protocol), the protocol (careplan, assessments, orders, diary, education, behavioural activation, SSRI regimen, remission outcome, follow-up task, care-program journey), the case sheet, regimens, the mood diary, the journey, and a severe-PHQ-9 reaction.
+
+## Let a rule suggest patients
+
+A cohort is manual unless its config says `"manual_only": false`. With that set, `h.suggest_cohorts(actor, patient_id)` checks each published rule and proposes a membership for every match. A clinician accepts or rejects it, and `entry_actions` run on acceptance.
 
 ## Effects
 
@@ -73,5 +77,5 @@ Effects appear in reactions, cohort entry/exit and journey `on_enter`:
 
 Cohort rules, protocol criteria and reaction conditions use the sandboxed evaluator (`engine.safe_eval`):
 
-- Facts available to rules: `age`, `gender`, `country`, `cond_<code>`, `state_<state>` and `obs_<code>` (the latest numeric value).
+- Facts available to rules, and the allowed functions, are in [Expressions](engine.md#expressions).
 - Reaction conditions see the record's own fields.

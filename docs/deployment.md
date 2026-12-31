@@ -1,6 +1,6 @@
-# Deployment
+# Storage and operations
 
-The SDK runs inside your own process. For a ready server, use [clinestra-platform](https://github.com/augsidius/clinestra-platform).
+The SDK runs inside your own process. For a ready server, use [clinestra-platform](https://github.com/augsidius/clinestra-platform/blob/main/docs/deployment.md).
 
 ## Storage
 

@@ -308,6 +308,7 @@ htn_pack/
   "name": "Hypertension",
   "config": {
     "rule": "cond_htn or obs_bp_systolic >= 140",
+    "manual_only": false,
     "protocols": ["proto_htn"],
     "entry_actions": [
       {"op": "create", "kind": "protocol_assignment",
@@ -433,9 +434,15 @@ See the [CLI guide](docs/cli.md).
 | [longitudinal_care.md](docs/longitudinal_care.md) | How care is structured: elements, workflows, time and versioning |
 | [quickstart.md](docs/quickstart.md) | Install to first signed record |
 | [how_it_works.md](docs/how_it_works.md) | Terms, and what happens on a write |
+| [concepts.md](docs/concepts.md) | All 31 record types: states, permissions, fields |
+| [definitions.md](docs/definitions.md) | All 18 definition kinds and their config |
+| [safety_rules.md](docs/safety_rules.md) | Rules, actors, errors, proposals, publishing, audit |
+| [engine.md](docs/engine.md) | Calculators, expressions, schedules, trends |
+| [providers.md](docs/providers.md) | Databases, models, evidence, files |
+| [upgrading.md](docs/upgrading.md) | From 0.3 to 0.4 |
 | [packs.md](docs/packs.md) | Writing and installing packs |
 | [tools.md](docs/tools.md) | Tools for AI agents |
-| [deployment.md](docs/deployment.md) | Stores, backups, settings, periodic work |
+| [deployment.md](docs/deployment.md) | Storage and operations: stores, backups, settings, periodic work |
 | [cli.md](docs/cli.md) | Every command |
 | [clinical_overview.md](docs/clinical_overview.md) | Clinical use, for care teams and clinical leads |
 
